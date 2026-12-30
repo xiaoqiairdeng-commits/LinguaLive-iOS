@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>LinguaLive 需要使用麦克风进行中、俄、英实时同声传译收音。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>LinguaLive 在本地极速模式下需要使用 iPhone 本地语音识别以实现离线极速同声传译。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>LinguaLive 需要访问相册以自定义聊天背景图片。</string>
 	<key>UIApplicationSceneManifest</key>
