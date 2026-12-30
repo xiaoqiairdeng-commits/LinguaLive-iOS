@@ -57,8 +57,12 @@ final class AppStore: ObservableObject {
             ?? ModelProfile.defaultProfiles[0]
     }
 
+    var isLightTheme: Bool {
+        settings.bgType == .white
+    }
+
     var hasCustomBackground: Bool {
-        if settings.bgType == .none { return false }
+        if settings.bgType == .none || settings.bgType == .white { return false }
         if settings.bgType == .custom { return customBackgroundImage != nil }
         return true
     }
