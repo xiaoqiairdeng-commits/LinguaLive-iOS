@@ -147,6 +147,7 @@ enum ForeignLang: String, Codable, CaseIterable, Identifiable {
 
 enum ChatBackgroundType: String, Codable, CaseIterable, Identifiable {
     case none
+    case white
     case aurora
     case sunset
     case forest
@@ -158,6 +159,7 @@ enum ChatBackgroundType: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .none: return "纯黑"
+        case .white: return "纯白"
         case .aurora: return "极光"
         case .sunset: return "暮光"
         case .forest: return "松林"
