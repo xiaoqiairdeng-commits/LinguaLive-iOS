@@ -26,20 +26,20 @@ enum RecorderError: LocalizedError {
 }
 
 final class SmartAudioRecorder {
-    var onChunk: ((String, Double) -> Void)?
+    var onChunk: ((String, String, Double) -> Void)? // (base64, mimeType, durationSec)
     var onLevel: ((Float, Bool, Double) -> Void)?
     var onStateChange: ((String) -> Void)?
     var onError: ((String) -> Void)?
 
     private let targetSampleRate: Double = 16000.0
-    private let maxPreRollSamples: Int = Int(16000.0 * 0.38)
+    private let maxPreRollSamples: Int = Int(16000.0 * 0.32)
     private let processQueue = DispatchQueue(label: "com.personal.lingualive.audio.vad")
 
     private var engine: AVAudioEngine?
     private var interruptionObserver: NSObjectProtocol?
 
     // All properties below are accessed exclusively on processQueue
-    private var config = RecorderConfig(vadThreshold: 0.018, silenceMs: 750, maxChunkSec: 9.0)
+    private var config = RecorderConfig(vadThreshold: 0.018, silenceMs: 450, maxChunkSec: 5.0)
     private var running = false
     private var paused = false
     private var preRoll: [[Float]] = []
@@ -50,6 +50,7 @@ final class SmartAudioRecorder {
     private var isSpeaking = false
     private var onsetFrames = 0
     private var silenceStartTs: TimeInterval = 0
+    private var lastUiLevelTs: TimeInterval = 0
     private var noiseFloor: Float = 0.006
 
     deinit {
@@ -258,8 +259,11 @@ final class SmartAudioRecorder {
 
         let speechSecNow = Double(speechSamples) / targetSampleRate
         let speakingFlag = isSpeaking
-        DispatchQueue.main.async { [weak self] in
-            self?.onLevel?(rms, speakingFlag, speechSecNow)
+        if now - lastUiLevelTs >= 0.075 {
+            lastUiLevelTs = now
+            DispatchQueue.main.async { [weak self] in
+                self?.onLevel?(rms, speakingFlag, speechSecNow)
+            }
         }
 
         if rms >= effectiveThreshold {
@@ -296,7 +300,7 @@ final class SmartAudioRecorder {
                 }
                 let currentSec = Double(speechSamples) / targetSampleRate
                 let silenceElapsedMs = (now - silenceStartTs) * 1000.0
-                let neededSilenceMs = currentSec >= max(3.0, cfg.maxChunkSec - 2.0) ? 180.0 : cfg.silenceMs
+                let neededSilenceMs = currentSec >= max(2.8, cfg.maxChunkSec - 1.5) ? 140.0 : cfg.silenceMs
                 if silenceElapsedMs >= neededSilenceMs {
                     flushLocked(keepTailOverlap: false)
                 }
@@ -306,7 +310,7 @@ final class SmartAudioRecorder {
             }
         }
 
-        if isSpeaking && (Double(speechSamples) / targetSampleRate) >= (cfg.maxChunkSec + 1.5) {
+        if isSpeaking && (Double(speechSamples) / targetSampleRate) >= (cfg.maxChunkSec + 0.8) {
             flushLocked(keepTailOverlap: true)
         }
     }
@@ -358,13 +362,13 @@ final class SmartAudioRecorder {
             merged.append(contentsOf: c)
         }
 
-        let base64 = encodeWavBase64(merged, sampleRate: Int(targetSampleRate))
+        let encoded = encodeCompressedAudioBase64(merged, sampleRate: targetSampleRate)
         let stillRunning = running
         DispatchQueue.main.async { [weak self] in
             if stillRunning {
                 self?.onStateChange?("listening")
             }
-            self?.onChunk?(base64, durationSec)
+            self?.onChunk?(encoded.base64, encoded.mimeType, durationSec)
         }
     }
 
@@ -421,8 +425,61 @@ final class SmartAudioRecorder {
         return samples.map { max(-1.0, min(1.0, $0 * gain)) }
     }
 
-    private func encodeWavBase64(_ samples: [Float], sampleRate: Int) -> String {
+    private func encodeCompressedAudioBase64(_ samples: [Float], sampleRate: Double) -> (base64: String, mimeType: String) {
         let normalized = normalizeSpeech(samples)
+        if let aac = encodeAACBase64(normalized, sampleRate: sampleRate) {
+            return (aac, "audio/mp4")
+        }
+        return (encodeWavBase64(normalized, sampleRate: Int(sampleRate)), "audio/wav")
+    }
+
+    private func encodeAACBase64(_ normalized: [Float], sampleRate: Double) -> String? {
+        guard let pcmFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: sampleRate,
+            channels: 1,
+            interleaved: false
+        ) else { return nil }
+
+        let frameCount = AVAudioFrameCount(normalized.count)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: frameCount),
+              let channelPtr = buffer.floatChannelData?[0] else { return nil }
+
+        buffer.frameLength = frameCount
+        for i in 0..<normalized.count {
+            channelPtr[i] = normalized[i]
+        }
+
+        let tmpURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ll_\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: tmpURL) }
+
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: 24000
+        ]
+
+        do {
+            do {
+                let audioFile = try AVAudioFile(
+                    forWriting: tmpURL,
+                    settings: settings,
+                    commonFormat: .pcmFormatFloat32,
+                    interleaved: false
+                )
+                try audioFile.write(from: buffer)
+            }
+            let data = try Data(contentsOf: tmpURL)
+            guard data.count > 128 else { return nil }
+            return data.base64EncodedString()
+        } catch {
+            return nil
+        }
+    }
+
+    private func encodeWavBase64(_ normalized: [Float], sampleRate: Int) -> String {
         let numSamples = normalized.count
         let dataBytes = UInt32(numSamples * 2)
         let riffSize = UInt32(36) + dataBytes

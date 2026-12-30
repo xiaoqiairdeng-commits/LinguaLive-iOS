@@ -79,10 +79,10 @@ final class SessionController: ObservableObject {
             }
         }
 
-        recorder.onChunk = { [weak self] base64, _ in
+        recorder.onChunk = { [weak self] base64, mimeType, _ in
             Task { @MainActor [weak self] in
                 guard let self = self, let mode = self.activeMode else { return }
-                await self.handleAudioChunk(mode: mode, wavBase64: base64)
+                await self.handleAudioChunk(mode: mode, audioBase64: base64, audioMimeType: mimeType)
             }
         }
 
@@ -274,7 +274,7 @@ final class SessionController: ObservableObject {
 
     // MARK: - Private Audio Pipeline
 
-    private func handleAudioChunk(mode: String, wavBase64: String) async {
+    private func handleAudioChunk(mode: String, audioBase64: String, audioMimeType: String) async {
         let placeholderId = "p_\(UUID().uuidString.prefix(8))"
         let placeholder = TranslationItem.placeholder(id: placeholderId, mode: mode, fallbackText: nil)
 
@@ -285,7 +285,7 @@ final class SessionController: ObservableObject {
         }
 
         let currentList = mode == "listen" ? listenItems : converseItems
-        let context = currentList.filter { !$0.pending && !$0.sourceText.isEmpty }.suffix(3)
+        let context = currentList.filter { !$0.pending && !$0.sourceText.isEmpty }.suffix(2)
 
         let started = Date()
         do {
@@ -296,9 +296,15 @@ final class SessionController: ObservableObject {
                 targetMode: mode == "listen" ? listenTargetMode : .auto,
                 lastForeignLang: converseForeignLang,
                 detailed: false,
-                audioBase64: wavBase64,
+                audioBase64: audioBase64,
+                audioMimeType: audioMimeType,
                 text: nil,
-                context: Array(context)
+                context: Array(context),
+                onPartial: { [weak self] partial in
+                    Task { @MainActor [weak self] in
+                        self?.applyPartial(partial, id: placeholderId, mode: mode)
+                    }
+                }
             )
             let elapsed = String(format: "%.1f", Date().timeIntervalSince(started))
 
@@ -347,6 +353,22 @@ final class SessionController: ObservableObject {
         } catch {
             removeItem(id: placeholderId, mode: mode)
             showToast(TranslationAPI.friendlyError(error), seconds: 3.6)
+        }
+    }
+
+    private func applyPartial(_ partial: PartialTranslation, id: String, mode: String) {
+        if mode == "listen" {
+            guard let idx = listenItems.firstIndex(where: { $0.id == id && $0.pending }) else { return }
+            if let sl = partial.sourceLang { listenItems[idx].sourceLang = sl.uppercased() }
+            if let s = partial.sourceText { listenItems[idx].sourceText = s }
+            if let tl = partial.primaryTarget { listenItems[idx].primaryTarget = tl.uppercased() }
+            if let t = partial.primaryTranslation { listenItems[idx].primaryTranslation = t }
+        } else {
+            guard let idx = converseItems.firstIndex(where: { $0.id == id && $0.pending }) else { return }
+            if let sl = partial.sourceLang { converseItems[idx].sourceLang = sl.uppercased() }
+            if let s = partial.sourceText { converseItems[idx].sourceText = s }
+            if let tl = partial.primaryTarget { converseItems[idx].primaryTarget = tl.uppercased() }
+            if let t = partial.primaryTranslation { converseItems[idx].primaryTranslation = t }
         }
     }
 

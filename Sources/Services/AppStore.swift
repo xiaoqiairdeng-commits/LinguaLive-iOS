@@ -24,7 +24,13 @@ final class AppStore: ObservableObject {
            let decoded = try? JSONDecoder().decode(PersistedState.self, from: data) {
             self.profiles = decoded.profiles.isEmpty ? ModelProfile.defaultProfiles : decoded.profiles
             self.activeProfileId = decoded.activeProfileId
-            self.settings = decoded.settings
+            var loadedSettings = decoded.settings
+            // Auto-migrate v1.0 slow defaults to v1.1 low-latency defaults
+            if loadedSettings.silenceMs == 750 && loadedSettings.maxChunkSec == 9.0 {
+                loadedSettings.silenceMs = 450
+                loadedSettings.maxChunkSec = 5.0
+            }
+            self.settings = loadedSettings
             self.history = decoded.history
             self.favorites = decoded.favorites
         } else {

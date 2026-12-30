@@ -1,5 +1,12 @@
 import Foundation
 
+struct PartialTranslation {
+    var sourceLang: String?
+    var sourceText: String?
+    var primaryTarget: String?
+    var primaryTranslation: String?
+}
+
 enum APIError: LocalizedError {
     case missingApiKey
     case audioUnsupported
@@ -26,8 +33,10 @@ enum APIError: LocalizedError {
 enum TranslationAPI {
     private static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 45
-        cfg.timeoutIntervalForResource = 60
+        cfg.timeoutIntervalForRequest = 30
+        cfg.timeoutIntervalForResource = 50
+        cfg.waitsForConnectivity = false
+        cfg.httpMaximumConnectionsPerHost = 4
         return URLSession(configuration: cfg)
     }()
 
@@ -39,8 +48,10 @@ enum TranslationAPI {
         lastForeignLang: ForeignLang,
         detailed: Bool,
         audioBase64: String?,
+        audioMimeType: String = "audio/mp4",
         text: String?,
-        context: [TranslationItem]
+        context: [TranslationItem],
+        onPartial: ((PartialTranslation) -> Void)? = nil
     ) async throws -> TranslationResponse {
         let apiKey = profile.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty else { throw APIError.missingApiKey }
@@ -52,12 +63,14 @@ enum TranslationAPI {
             return TranslationResponse(empty: true)
         }
 
+        let compactMode = !detailed && targetMode != .trilingual
         let prompt = buildSystemPrompt(
             mode: mode,
             targetMode: targetMode,
             defaultForeign: settings.defaultForeign,
             lastForeignLang: lastForeignLang,
             detailed: detailed,
+            compact: compactMode,
             contextItems: context
         )
 
@@ -68,7 +81,9 @@ enum TranslationAPI {
                 apiKey: apiKey,
                 systemPrompt: prompt,
                 audioBase64: audioBase64,
-                text: text
+                audioMimeType: audioMimeType,
+                text: text,
+                onPartial: onPartial
             )
         case .openai:
             return try await callOpenAICompatible(
@@ -98,16 +113,27 @@ enum TranslationAPI {
                 guard let url = URL(string: "\(root)/v1beta/models/\(encodedModel):generateContent?key=\(encodedKey)") else {
                     throw APIError.network("接口地址格式不正确")
                 }
+                var genConfig: [String: Any] = [
+                    "maxOutputTokens": 24,
+                    "temperature": 0.0
+                ]
+                if let thinking = buildThinkingConfig(model: model, level: .off) {
+                    genConfig["thinkingConfig"] = thinking
+                }
                 let payload: [String: Any] = [
                     "contents": [
                         ["role": "user", "parts": [["text": "Translate \"Привет\" to Chinese. Reply with translation only."]]]
                     ],
-                    "generationConfig": [
-                        "maxOutputTokens": 24,
-                        "temperature": 0.0
-                    ]
+                    "generationConfig": genConfig
                 ]
-                let data = try await postJSON(url: url, payload: payload, headers: [:], timeout: 22)
+                let data: Data
+                do {
+                    data = try await postJSON(url: url, payload: payload, headers: [:], timeout: 20)
+                } catch APIError.httpError(let status, _) where status == 400 {
+                    var retryPayload = payload
+                    retryPayload["generationConfig"] = ["maxOutputTokens": 24, "temperature": 0.0]
+                    data = try await postJSON(url: url, payload: retryPayload, headers: [:], timeout: 20)
+                }
                 sample = extractGeminiText(from: data).trimmingCharacters(in: .whitespacesAndNewlines)
 
             case .openai:
@@ -127,7 +153,7 @@ enum TranslationAPI {
                     url: url,
                     payload: payload,
                     headers: ["Authorization": "Bearer \(apiKey)"],
-                    timeout: 22
+                    timeout: 20
                 )
                 sample = extractOpenAIText(from: data).trimmingCharacters(in: .whitespacesAndNewlines)
             }
@@ -140,76 +166,174 @@ enum TranslationAPI {
         }
     }
 
-    // MARK: - Providers
+    // MARK: - Gemini Provider (Streaming + Fallback)
+
+    private static func buildThinkingConfig(model: String, level: ThinkingLevel) -> [String: Any]? {
+        let lower = model.lowercased()
+        if lower.contains("2.5") {
+            if level == .off {
+                return ["thinkingBudget": 0]
+            }
+            return nil
+        }
+        // Gemini 3 / 3.5 / 3.8 series: force "minimal" when off for lowest latency
+        switch level {
+        case .off:
+            return ["thinkingLevel": "minimal"]
+        case .low:
+            return ["thinkingLevel": "low"]
+        case .medium:
+            return ["thinkingLevel": "medium"]
+        }
+    }
 
     private static func callGemini(
         profile: ModelProfile,
         apiKey: String,
         systemPrompt: String,
         audioBase64: String?,
-        text: String?
+        audioMimeType: String,
+        text: String?,
+        onPartial: ((PartialTranslation) -> Void)?
     ) async throws -> TranslationResponse {
         let root = normalizeRoot(profile.baseUrl, fallback: "https://generativelanguage.googleapis.com")
         let model = profile.model.isEmpty ? "gemini-3.5-flash-lite" : profile.model
         let encodedModel = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? model
         let encodedKey = apiKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? apiKey
-        guard let url = URL(string: "\(root)/v1beta/models/\(encodedModel):generateContent?key=\(encodedKey)") else {
-            throw APIError.network("接口地址格式不正确")
-        }
 
         var parts: [[String: Any]] = []
         if let audioBase64 = audioBase64 {
             parts.append([
                 "inlineData": [
-                    "mimeType": "audio/wav",
+                    "mimeType": audioMimeType,
                     "data": audioBase64
                 ]
             ])
             parts.append([
-                "text": "请根据音频完成自动语种识别与翻译，严格输出 JSON。"
+                "text": "Transcribe & translate. JSON only."
             ])
         } else {
             parts.append([
-                "text": "请识别以下文本语种并翻译，严格输出 JSON：\n\(text ?? "")"
+                "text": text ?? ""
             ])
         }
 
-        var genConfig: [String: Any] = [
-            "temperature": 0.1,
-            "responseMimeType": "application/json"
-        ]
-
-        var hasThinkingConfig = false
-        let modelLower = model.lowercased()
-        if profile.thinkingLevel != .off && !modelLower.contains("2.5") {
-            genConfig["thinkingConfig"] = ["thinkingLevel": profile.thinkingLevel.rawValue]
-            hasThinkingConfig = true
-        } else if profile.thinkingLevel == .off && modelLower.contains("2.5") {
-            genConfig["thinkingConfig"] = ["thinkingBudget": 0]
-            hasThinkingConfig = true
-        }
+        let thinkingCfg = buildThinkingConfig(model: model, level: profile.thinkingLevel)
 
         func makePayload(includeThinking: Bool) -> [String: Any] {
-            var cfg = genConfig
-            if !includeThinking {
-                cfg.removeValue(forKey: "thinkingConfig")
+            var genConfig: [String: Any] = [
+                "temperature": 0.1,
+                "responseMimeType": "application/json"
+            ]
+            if includeThinking, let thinkingCfg = thinkingCfg {
+                genConfig["thinkingConfig"] = thinkingCfg
             }
             return [
                 "systemInstruction": ["parts": [["text": systemPrompt]]],
                 "contents": [["role": "user", "parts": parts]],
-                "generationConfig": cfg
+                "generationConfig": genConfig
             ]
+        }
+
+        // Use SSE streaming for live real-time subtitles when callback is provided
+        if let onPartial = onPartial,
+           let streamURL = URL(string: "\(root)/v1beta/models/\(encodedModel):streamGenerateContent?alt=sse&key=\(encodedKey)") {
+            do {
+                let rawText = try await postGeminiSSE(
+                    url: streamURL,
+                    payload: makePayload(includeThinking: thinkingCfg != nil),
+                    onPartial: onPartial
+                )
+                return parseModelJSON(rawText)
+            } catch APIError.httpError(let status, _) where status == 400 && thinkingCfg != nil {
+                let rawText = try await postGeminiSSE(
+                    url: streamURL,
+                    payload: makePayload(includeThinking: false),
+                    onPartial: onPartial
+                )
+                return parseModelJSON(rawText)
+            }
+        }
+
+        guard let url = URL(string: "\(root)/v1beta/models/\(encodedModel):generateContent?key=\(encodedKey)") else {
+            throw APIError.network("接口地址格式不正确")
         }
 
         let responseData: Data
         do {
-            responseData = try await postJSON(url: url, payload: makePayload(includeThinking: hasThinkingConfig), headers: [:], timeout: 45)
-        } catch APIError.httpError(let status, _) where status == 400 && hasThinkingConfig {
-            responseData = try await postJSON(url: url, payload: makePayload(includeThinking: false), headers: [:], timeout: 45)
+            responseData = try await postJSON(url: url, payload: makePayload(includeThinking: thinkingCfg != nil), headers: [:], timeout: 30)
+        } catch APIError.httpError(let status, _) where status == 400 && thinkingCfg != nil {
+            responseData = try await postJSON(url: url, payload: makePayload(includeThinking: false), headers: [:], timeout: 30)
         }
 
         let rawText = extractGeminiText(from: responseData)
         return parseModelJSON(rawText)
+    }
+
+    private static func postGeminiSSE(
+        url: URL,
+        payload: [String: Any],
+        onPartial: (PartialTranslation) -> Void
+    ) async throws -> String {
+        var req = URLRequest(url: url, timeoutInterval: 30)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await session.bytes(for: req)
+        } catch {
+            throw APIError.network(friendlyError(error))
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError.invalidResponse
+        }
+
+        if http.statusCode < 200 || http.statusCode >= 300 {
+            var errData = Data()
+            do {
+                for try await b in bytes {
+                    errData.append(b)
+                    if errData.count >= 4096 { break }
+                }
+            } catch {
+                // ignore partial error body read error
+            }
+            let detail = String(data: errData, encoding: .utf8) ?? ""
+            throw APIError.httpError(http.statusCode, detail)
+        }
+
+        var accumulated = ""
+        var lastEmittedSignature = ""
+
+        do {
+            for try await line in bytes.lines {
+                guard line.hasPrefix("data:") else { continue }
+                let jsonStr = line.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
+                if jsonStr.isEmpty || jsonStr == "[DONE]" { continue }
+                guard let chunkData = jsonStr.data(using: .utf8) else { continue }
+                let piece = extractGeminiText(from: chunkData)
+                if piece.isEmpty { continue }
+                accumulated += piece
+
+                let partial = extractPartialFields(from: accumulated)
+                let sig = "\(partial.sourceLang ?? "")|\(partial.sourceText ?? "")|\(partial.primaryTarget ?? "")|\(partial.primaryTranslation ?? "")"
+                if sig != lastEmittedSignature && (partial.sourceText != nil || partial.primaryTranslation != nil) {
+                    lastEmittedSignature = sig
+                    onPartial(partial)
+                }
+            }
+        } catch {
+            if accumulated.isEmpty {
+                throw APIError.network(friendlyError(error))
+            }
+        }
+
+        return accumulated
     }
 
     private static func callOpenAICompatible(
@@ -233,7 +357,7 @@ enum TranslationAPI {
                 "temperature": 0.1,
                 "messages": [
                     ["role": "system", "content": systemPrompt],
-                    ["role": "user", "content": "请识别语种并翻译，严格输出 JSON：\n\(text)"]
+                    ["role": "user", "content": text]
                 ]
             ]
             if includeJsonFormat {
@@ -244,9 +368,9 @@ enum TranslationAPI {
 
         let responseData: Data
         do {
-            responseData = try await postJSON(url: url, payload: makePayload(includeJsonFormat: true), headers: headers, timeout: 45)
+            responseData = try await postJSON(url: url, payload: makePayload(includeJsonFormat: true), headers: headers, timeout: 30)
         } catch APIError.httpError(let status, _) where status == 400 {
-            responseData = try await postJSON(url: url, payload: makePayload(includeJsonFormat: false), headers: headers, timeout: 45)
+            responseData = try await postJSON(url: url, payload: makePayload(includeJsonFormat: false), headers: headers, timeout: 30)
         }
 
         let rawText = extractOpenAIText(from: responseData)
@@ -301,9 +425,38 @@ enum TranslationAPI {
         defaultForeign: ForeignLang,
         lastForeignLang: ForeignLang,
         detailed: Bool,
+        compact: Bool,
         contextItems: [TranslationItem]
     ) -> String {
         let foreignTarget = mode == "converse" ? lastForeignLang.rawValue : defaultForeign.rawValue
+
+        var contextBlock = ""
+        if !contextItems.isEmpty {
+            let lines = contextItems.suffix(2).map { item in
+                "\(item.sourceText) -> \(item.primaryTranslation)"
+            }
+            contextBlock = "\nContext (terms only, do not re-translate): " + lines.joined(separator: " | ")
+        }
+
+        if compact {
+            let routeRule: String
+            switch targetMode {
+            case .zh, .ru, .en:
+                routeRule = "Always translate to \(targetMode.rawValue) (tl=\"\(targetMode.rawValue)\")."
+            default:
+                routeRule = "If spoken/input is RU, EN, or other foreign language, translate to Simplified Chinese (tl=\"ZH\"). If ZH, translate to \(foreignTarget) (tl=\"\(foreignTarget)\")."
+            }
+
+            return """
+            Real-time ZH/RU/EN interpreter.
+            Rules:
+            1. If audio is silence, noise, cough, or unintelligible, return ONLY {"e":true}. Never hallucinate.
+            2. Transcribe faithfully (Cyrillic for RU, Simplified Chinese for ZH) and translate naturally.
+            3. \(routeRule)\(contextBlock)
+            Return ONLY compact single-line JSON:
+            {"sl":"ZH|RU|EN|OTHER","s":"source","tl":"ZH|RU|EN","t":"translation"}
+            """
+        }
 
         let targetRule: String
         switch targetMode {
@@ -312,43 +465,22 @@ enum TranslationAPI {
         case .zh, .ru, .en:
             targetRule = "固定翻译为 \(targetMode.rawValue)（ZH=简体中文, RU=地道现代俄语, EN=地道自然英语）。primary_target 设为 \"\(targetMode.rawValue)\"。"
         case .auto:
-            targetRule = "自动识别源语种(ZH/RU/EN/OTHER)：如果源语种是 RU 或 EN（或其他外语），则翻译成简体中文(primary_target=\"ZH\")；如果源语种是 ZH，则翻译成 \(foreignTarget) (primary_target=\"\(foreignTarget)\")。"
-        }
-
-        var contextBlock = ""
-        if !contextItems.isEmpty {
-            let lines = contextItems.suffix(3).map { item in
-                "- [\(item.sourceLang)->\(item.primaryTarget)] \(item.sourceText) => \(item.primaryTranslation)"
-            }
-            contextBlock = "\n最近对话上下文（仅用于保持人名、术语和指代一致，不要重复翻译上下文）：\n" + lines.joined(separator: "\n") + "\n"
+            targetRule = "自动识别源语种(ZH/RU/EN/OTHER)：外语译简体中文(primary_target=\"ZH\")；中文译 \(foreignTarget) (primary_target=\"\(foreignTarget)\")。"
         }
 
         let detailRule = detailed
-            ? "开启精翻模式：若涉及俄语（源语或译文），在 ru_stress 中给出带重音符号(́)的俄语；在 notes 中简明解释关键俄语变格/动词体或英语地道用法；在 examples 中给出 1-2 条实用短例句。"
-            : "精简实时模式：ru_stress、notes、examples 留空字符串或空数组即可，追求极速准确。"
+            ? "精翻模式：若涉及俄语，在 ru_stress 中标出俄语重音符号(́)；在 notes 中简明解释关键俄语变格/动词体或英语用法；在 examples 中给 1-2 条实用短例句。"
+            : "精简模式：ru_stress、notes 留空字符串，examples 留空数组。"
 
         return """
-        你是专业的中/俄/英三语同声传译员。你会收到一段人声语音或一段文本。
-        严格规则：
-        1. 如果音频里只有环境噪音、静默、咳嗽、无意义杂音、听不清或没有实际人声内容，严格只返回：{"empty": true}。绝不要编造、猜测或凭空续写任何句子！
-        2. 忠实转写原文（俄语用西里尔字母，中文用简体，英语用标准英文），修正明显口吃但不要擅自添油加醋。
-        3. 译文自然地道、符合口语/会议语境，准确处理俄语格变与英俄习惯用语。
-        4. \(targetRule)
-        5. \(detailRule)\(contextBlock)
-        必须严格只输出单个合法 JSON 对象，不要包含 Markdown 代码块或任何多余说明，结构如下：
-        {
-          "empty": false,
-          "source_lang": "ZH | RU | EN | OTHER",
-          "source_text": "识别到的原文",
-          "primary_target": "ZH | RU | EN",
-          "primary_translation": "主译文",
-          "zh": "中文译文（三语模式必填，否则可为空字符串）",
-          "ru": "俄语译文（三语模式必填，否则可为空字符串）",
-          "en": "英语译文（三语模式必填，否则可为空字符串）",
-          "ru_stress": "带重音俄语（仅精翻模式）",
-          "notes": "语法/词性/用法简注（仅精翻模式）",
-          "examples": ["例句1"]
-        }
+        你是专业的中/俄/英三语同声传译员。
+        规则：
+        1. 若无有效人声或仅杂音，只返回 {"empty": true}，绝不编造。
+        2. 忠实转写原文并给出地道译文。
+        3. \(targetRule)
+        4. \(detailRule)\(contextBlock)
+        严格只输出单个 JSON：
+        {"empty":false,"source_lang":"ZH|RU|EN|OTHER","source_text":"","primary_target":"ZH|RU|EN","primary_translation":"","zh":"","ru":"","en":"","ru_stress":"","notes":"","examples":[]}
         """
     }
 
@@ -381,6 +513,52 @@ enum TranslationAPI {
         return content
     }
 
+    /// Extracts streaming in-progress string values from partial JSON before closing braces arrive.
+    private static func extractPartialFields(from raw: String) -> PartialTranslation {
+        PartialTranslation(
+            sourceLang: extractPartialJSONString(raw, keys: ["sl", "source_lang"]),
+            sourceText: extractPartialJSONString(raw, keys: ["s", "source_text"]),
+            primaryTarget: extractPartialJSONString(raw, keys: ["tl", "primary_target"]),
+            primaryTranslation: extractPartialJSONString(raw, keys: ["t", "primary_translation"])
+        )
+    }
+
+    private static func extractPartialJSONString(_ raw: String, keys: [String]) -> String? {
+        for key in keys {
+            let pattern = "\"\(key)\"\\s*:\\s*\""
+            guard let range = raw.range(of: pattern, options: .regularExpression) else { continue }
+            var result = ""
+            var idx = range.upperBound
+            var escaped = false
+            while idx < raw.endIndex {
+                let ch = raw[idx]
+                if escaped {
+                    switch ch {
+                    case "n": result.append("\n")
+                    case "t": result.append("\t")
+                    case "r": break
+                    case "\"": result.append("\"")
+                    case "\\": result.append("\\")
+                    default: result.append(ch)
+                    }
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    break
+                } else {
+                    result.append(ch)
+                }
+                idx = raw.index(after: idx)
+            }
+            let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return nil
+    }
+
     private static func parseModelJSON(_ raw: String) -> TranslationResponse {
         var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.isEmpty { return TranslationResponse(empty: true) }
@@ -398,19 +576,22 @@ enum TranslationAPI {
             let slice = String(cleaned[start...end])
             if let jsonData = slice.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
-                if let isEmpty = obj["empty"] as? Bool, isEmpty {
+                if (obj["empty"] as? Bool == true) || (obj["e"] as? Bool == true) {
                     return TranslationResponse(empty: true)
                 }
-                let srcText = (obj["source_text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let primaryTrans = (obj["primary_translation"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let srcText = (nonEmptyString(obj["s"]) ?? nonEmptyString(obj["source_text"]) ?? "")
+                let primaryTrans = (nonEmptyString(obj["t"]) ?? nonEmptyString(obj["primary_translation"]) ?? "")
                 if srcText.isEmpty && primaryTrans.isEmpty {
                     return TranslationResponse(empty: true)
                 }
+                let srcLang = (nonEmptyString(obj["sl"]) ?? nonEmptyString(obj["source_lang"]) ?? "OTHER").uppercased()
+                let tgtLang = (nonEmptyString(obj["tl"]) ?? nonEmptyString(obj["primary_target"]) ?? "ZH").uppercased()
+
                 return TranslationResponse(
                     empty: false,
-                    sourceLang: (obj["source_lang"] as? String ?? "OTHER").uppercased(),
+                    sourceLang: srcLang,
                     sourceText: srcText,
-                    primaryTarget: (obj["primary_target"] as? String ?? "ZH").uppercased(),
+                    primaryTarget: tgtLang,
                     primaryTranslation: primaryTrans,
                     zh: nonEmptyString(obj["zh"]),
                     ru: nonEmptyString(obj["ru"]),
@@ -442,6 +623,9 @@ enum TranslationAPI {
         if status == 401 || status == 403 || lower.contains("api_key_invalid") || lower.contains("invalid api key") {
             return "API Key 无效或权限不足，请在「设置」页检查后重试。"
         }
+        if status == 400 && lower.contains("location") {
+            return "当前 VPN 节点地区不支持 Gemini API，请切换至日本 / 新加坡 / 美国节点。"
+        }
         if status == 404 || lower.contains("not found") {
             return "模型名称不存在或当前接口不支持该模型（HTTP 404）。"
         }
@@ -463,7 +647,7 @@ enum TranslationAPI {
         if nsErr.domain == NSURLErrorDomain {
             switch nsErr.code {
             case NSURLErrorTimedOut:
-                return "请求超时，请确认 VPN 已连接且网络畅通。"
+                return "请求超时，请切换延迟更低的日本 / 新加坡 VPN 节点。"
             case NSURLErrorNotConnectedToInternet:
                 return "当前无网络连接，请检查 Wi-Fi 或蜂窝网络。"
             case NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost, NSURLErrorCannotFindHost, NSURLErrorSecureConnectionFailed:
