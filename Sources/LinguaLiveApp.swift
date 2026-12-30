@@ -64,8 +64,12 @@ struct RootContainerView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: session.toastMessage)
+        .attachLocalTranslationEngine(session.localEngine)
+        .task {
+            await session.localEngine.refreshPackStatuses()
+        }
         .sheet(isPresented: $showModelSwitcher) {
-            ModelSwitcherSheet(store: store) {
+            ModelSwitcherSheet(store: store, session: session) {
                 selectedTab = .settings
             }
         }
@@ -78,17 +82,23 @@ struct RootContainerView: View {
 
     private var topHeaderBar: some View {
         let profile = store.activeProfile
-        let ready = !store.effectiveApiKey(for: profile).isEmpty
+        let ready = session.isLocalMode || !store.effectiveApiKey(for: profile).isEmpty
 
-        return HStack(spacing: 10) {
+        return HStack(spacing: 8) {
             Button {
                 showModelSwitcher = true
             } label: {
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(ready ? Theme.success : Theme.danger)
-                        .frame(width: 8, height: 8)
-                    Text(profile.name)
+                HStack(spacing: 6) {
+                    if session.isLocalMode {
+                        Image(systemName: "bolt.fill")
+                            .font(.caption2)
+                            .foregroundColor(Theme.success)
+                    } else {
+                        Circle()
+                            .fill(ready ? Theme.success : Theme.danger)
+                            .frame(width: 8, height: 8)
+                    }
+                    Text(session.isLocalMode ? "本地极速" : profile.name)
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(Theme.textPrimary)
                         .lineLimit(1)
@@ -96,13 +106,25 @@ struct RootContainerView: View {
                         .font(.caption2.weight(.bold))
                         .foregroundColor(Theme.textSecondary)
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 11)
                 .padding(.vertical, 7)
                 .background(
                     Capsule()
                         .fill(Theme.surfaceElevated.opacity(store.hasCustomBackground ? 0.86 : 0.96))
                         .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
                 )
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                session.setEngineMode(session.isLocalMode ? .cloud : .local)
+            } label: {
+                Text(session.isLocalMode ? "切云端" : "切本地")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(session.isLocalMode ? Theme.accent : Theme.accentCyan)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Theme.chipBg))
             }
             .buttonStyle(.plain)
 
