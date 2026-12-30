@@ -46,9 +46,12 @@ struct ListenView: View {
                     }
                 }
                 .onChange(of: session.listenItems.count) { _ in
-                    withAnimation(.easeOut(duration: 0.25)) {
+                    withAnimation(.easeOut(duration: 0.2)) {
                         proxy.scrollTo("listen_bottom", anchor: .bottom)
                     }
+                }
+                .onChange(of: session.listenItems.last?.primaryTranslation ?? "") { _ in
+                    proxy.scrollTo("listen_bottom", anchor: .bottom)
                 }
             }
 

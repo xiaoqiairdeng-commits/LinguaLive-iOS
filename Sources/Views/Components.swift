@@ -290,7 +290,7 @@ struct SubtitleCardView: View {
                     .textSelection(.enabled)
             }
 
-            if !item.pending && !item.primaryTranslation.isEmpty {
+            if !item.primaryTranslation.isEmpty {
                 Text(item.primaryTranslation)
                     .font(.title3.weight(.semibold))
                     .foregroundColor(Theme.textPrimary)

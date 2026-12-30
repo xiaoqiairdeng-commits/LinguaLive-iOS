@@ -158,7 +158,7 @@ struct ConverseView: View {
                     .foregroundColor(Theme.textSecondary)
                     .textSelection(.enabled)
 
-                if !item.pending && !item.primaryTranslation.isEmpty {
+                if !item.primaryTranslation.isEmpty {
                     Text(item.primaryTranslation)
                         .font(.title3.weight(.semibold))
                         .foregroundColor(Theme.textPrimary)
@@ -215,7 +215,7 @@ struct ConverseView: View {
     }
 
     private var splitScreenBody: some View {
-        let latest = session.converseItems.last(where: { !$0.pending })
+        let latest = session.converseItems.last(where: { !$0.primaryTranslation.isEmpty || !$0.pending })
         let topPrimary: String
         let topSub: String
         let bottomPrimary: String

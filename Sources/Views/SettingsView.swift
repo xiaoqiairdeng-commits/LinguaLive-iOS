@@ -375,7 +375,7 @@ struct SettingsView: View {
                     get: { store.settings.silenceMs },
                     set: { store.settings.silenceMs = $0; store.save(); session.syncRecorderConfig() }
                 ),
-                range: 400...1600,
+                range: 250...1500,
                 step: 50
             )
 
@@ -386,7 +386,7 @@ struct SettingsView: View {
                     get: { store.settings.maxChunkSec },
                     set: { store.settings.maxChunkSec = $0; store.save(); session.syncRecorderConfig() }
                 ),
-                range: 5...16,
+                range: 3...14,
                 step: 1
             )
 
