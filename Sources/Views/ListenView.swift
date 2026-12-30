@@ -62,6 +62,10 @@ struct ListenView: View {
             }
 
             VStack(spacing: 10) {
+                if session.isLocalMode {
+                    localLangStrip
+                }
+
                 if session.isRecordingListen {
                     RecordingStatusPill(
                         statusText: session.statusText,
@@ -74,7 +78,7 @@ struct ListenView: View {
 
                 MicControlDock(
                     isRecording: session.isRecordingListen,
-                    idleTitle: "开始同声听译",
+                    idleTitle: session.isLocalMode ? "开始本地极速听译" : "开始同声听译",
                     onToggle: { session.toggleRecording(for: "listen") },
                     onFlush: { session.forceFlushCurrentSpeech() }
                 )
@@ -129,22 +133,54 @@ struct ListenView: View {
         }
     }
 
+    private var localLangStrip: some View {
+        HStack(spacing: 6) {
+            Text("当前听音")
+                .font(.caption2.weight(.medium))
+                .foregroundColor(Theme.textMuted)
+                .padding(.leading, 4)
+
+            ForEach(LocalListenLang.allCases) { lang in
+                let active = session.localListenLang == lang
+                Button {
+                    session.setLocalListenLang(lang)
+                } label: {
+                    Text(lang.shortBadge)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(active ? .white : Theme.textSecondary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule()
+                                .fill(active ? Theme.success : Theme.chipBg)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer()
+        }
+    }
+
     private var emptyPlaceholder: some View {
         VStack(spacing: 14) {
             ZStack {
                 Circle()
-                    .fill(Theme.accent.opacity(0.14))
+                    .fill((session.isLocalMode ? Theme.success : Theme.accent).opacity(0.14))
                     .frame(width: 72, height: 72)
-                Image(systemName: "waveform.circle.fill")
+                Image(systemName: session.isLocalMode ? "bolt.circle.fill" : "waveform.circle.fill")
                     .font(.system(size: 34))
-                    .foregroundStyle(Theme.accentCyan, Theme.accent)
+                    .foregroundStyle(session.isLocalMode ? Theme.success : Theme.accentCyan, Theme.accent)
             }
 
-            Text("全自动中 · 俄 · 英同声传译")
+            Text(session.isLocalMode ? "本地极速离线同传" : "全自动中 · 俄 · 英同声传译")
                 .font(.title3.weight(.bold))
                 .foregroundColor(Theme.textPrimary)
 
-            Text("中文自动译为所选目标语言；听到俄语或英语一律精准译为简体中文，支持中俄英混说与实时流式出字。")
+            Text(
+                session.isLocalMode
+                    ? "直接调用 iPhone 本地离线语言包，约 0.2 秒极速出字、断网免 VPN。在下方选择当前听俄语、英语或中文，遇到难句可点卡片「精修」调用云端润色。"
+                    : "中文自动译为所选目标语言；听到俄语或英语一律精准译为简体中文，支持中俄英混说与实时流式出字。"
+            )
                 .font(.subheadline)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)

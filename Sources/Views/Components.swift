@@ -426,52 +426,39 @@ struct SubtitleCardView: View {
 
 struct ModelSwitcherSheet: View {
     @ObservedObject var store: AppStore
+    @ObservedObject var session: SessionController
     let onManageTap: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             List {
-                ForEach(store.profiles) { profile in
+                Section("翻译引擎") {
                     Button {
-                        store.selectProfile(profile.id)
+                        session.setEngineMode(.local)
                         dismiss()
                     } label: {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
-                                    Text(profile.name)
+                                    Text("本地极速引擎")
                                         .font(.headline)
                                         .foregroundColor(Theme.textPrimary)
-                                    if profile.supportsAudio {
-                                        Text("音频")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundColor(Theme.accentCyan)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Capsule().fill(Theme.accentCyan.opacity(0.15)))
-                                    } else {
-                                        Text("文本")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundColor(Theme.textSecondary)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Capsule().fill(Theme.chipBg))
-                                    }
+                                    Text("离线秒译")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundColor(Theme.success)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(Theme.success.opacity(0.15)))
                                 }
-                                Text("\(profile.provider.title) · \(profile.model)")
+                                Text("苹果本地中/俄/英语言包 · 免 VPN · 0 费用 · 永不 503")
                                     .font(.caption)
                                     .foregroundColor(Theme.textSecondary)
-                                if store.effectiveApiKey(for: profile).isEmpty {
-                                    Text("未填写 API Key")
-                                        .font(.caption2)
-                                        .foregroundColor(Theme.danger)
-                                }
                             }
                             Spacer()
-                            if profile.id == store.activeProfileId {
+                            if session.isLocalMode {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .foregroundColor(Theme.accent)
+                                    .foregroundColor(Theme.success)
                                     .font(.title3)
                             }
                         }
@@ -480,12 +467,65 @@ struct ModelSwitcherSheet: View {
                     .listRowBackground(Theme.surface)
                 }
 
+                Section("云端 AI 模型") {
+                    ForEach(store.profiles) { profile in
+                        Button {
+                            if session.isLocalMode {
+                                session.setEngineMode(.cloud)
+                            }
+                            store.selectProfile(profile.id)
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text(profile.name)
+                                            .font(.headline)
+                                            .foregroundColor(Theme.textPrimary)
+                                        if profile.supportsAudio {
+                                            Text("音频")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundColor(Theme.accentCyan)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Capsule().fill(Theme.accentCyan.opacity(0.15)))
+                                        } else {
+                                            Text("文本")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundColor(Theme.textSecondary)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Capsule().fill(Theme.chipBg))
+                                        }
+                                    }
+                                    Text("\(profile.provider.title) · \(profile.model)")
+                                        .font(.caption)
+                                        .foregroundColor(Theme.textSecondary)
+                                    if store.effectiveApiKey(for: profile).isEmpty {
+                                        Text("未填写 API Key")
+                                            .font(.caption2)
+                                            .foregroundColor(Theme.danger)
+                                    }
+                                }
+                                Spacer()
+                                if !session.isLocalMode && profile.id == store.activeProfileId {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundColor(Theme.accent)
+                                        .font(.title3)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .listRowBackground(Theme.surface)
+                    }
+                }
+
                 Section {
                     Button {
                         dismiss()
                         onManageTap()
                     } label: {
-                        Label("前往设置管理模型与 API Key", systemImage: "slider.horizontal.3")
+                        Label("前往设置管理离线包与 API Key", systemImage: "slider.horizontal.3")
                             .foregroundColor(Theme.accentCyan)
                     }
                     .listRowBackground(Theme.surface)
@@ -493,7 +533,7 @@ struct ModelSwitcherSheet: View {
             }
             .scrollContentBackground(.hidden)
             .background(Theme.bg)
-            .navigationTitle("切换模型方案")
+            .navigationTitle("切换引擎与模型")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -521,10 +561,9 @@ struct ProfileEditorSheet: View {
     @State private var testSuccess = false
 
     private let presets: [(label: String, name: String, provider: ModelProvider, model: String, baseUrl: String, thinking: ThinkingLevel, audio: Bool)] = [
-        ("2.5-flash", "Gemini 2.5 Flash", .gemini, "gemini-2.5-flash", "", .off, true),
+        ("3.8-flash", "Gemini 3.8 Flash", .gemini, "gemini-3.8-flash", "", .low, true),
         ("3.5-flash-lite", "Gemini 3.5 Lite", .gemini, "gemini-3.5-flash-lite", "", .off, true),
         ("2.5-flash-lite", "Gemini 2.5 Lite", .gemini, "gemini-2.5-flash-lite", "", .off, true),
-        ("3.8-flash", "Gemini 3.8 Flash", .gemini, "gemini-3.8-flash", "", .low, true),
         ("deepseek-chat", "DeepSeek Chat", .openai, "deepseek-chat", "https://api.deepseek.com/v1", .off, false)
     ]
 

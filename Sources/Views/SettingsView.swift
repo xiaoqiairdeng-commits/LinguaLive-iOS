@@ -20,6 +20,7 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
+                LocalPacksCardView(store: store, session: session, localEngine: session.localEngine)
                 modelsSection
                 smartRecognitionSection
                 backgroundSection
@@ -29,6 +30,9 @@ struct SettingsView: View {
             .padding(.horizontal, 14)
             .padding(.top, 8)
             .padding(.bottom, 28)
+        }
+        .task {
+            await session.localEngine.refreshPackStatuses()
         }
         .sheet(item: $editingTarget) { target in
             ProfileEditorSheet(
@@ -594,5 +598,131 @@ struct SettingsView: View {
         }
         .padding(14)
         .glassCard(hasCustomBg: store.hasCustomBackground, cornerRadius: 18)
+    }
+}
+
+// MARK: - Observed Local Packs Card
+
+private struct LocalPacksCardView: View {
+    @ObservedObject var store: AppStore
+    @ObservedObject var session: SessionController
+    @ObservedObject var localEngine: LocalTranslationEngine
+    @State private var downloadingKey: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("双引擎与本地语言包")
+                    .font(.headline)
+                    .foregroundColor(Theme.textPrimary)
+                Spacer()
+                Button {
+                    Task { @MainActor in
+                        await localEngine.refreshPackStatuses()
+                        session.showToast("已刷新离线语言包状态")
+                    }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(Theme.accentCyan)
+                        .padding(6)
+                        .background(Circle().fill(Theme.chipBg))
+                }
+                .buttonStyle(.plain)
+            }
+
+            HStack {
+                Text("默认引擎")
+                    .font(.subheadline)
+                    .foregroundColor(Theme.textSecondary)
+                Spacer()
+                Picker("", selection: Binding(
+                    get: { store.settings.engineMode },
+                    set: { session.setEngineMode($0) }
+                )) {
+                    ForEach(EngineMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 190)
+            }
+
+            packRow(
+                title: "俄语 ↔ 中文 离线包",
+                status: localEngine.ruZhStatus,
+                key: "RU",
+                from: "RU",
+                to: "ZH"
+            )
+
+            packRow(
+                title: "英语 ↔ 中文 离线包",
+                status: localEngine.enZhStatus,
+                key: "EN",
+                from: "EN",
+                to: "ZH"
+            )
+
+            Text("本地极速模式直接调用 iPhone 官方离线语言包，断网免 VPN 约 0.2 秒出字幕；云端 AI 模式支持中俄英全自动混说与专业术语识别。")
+                .font(.caption2)
+                .foregroundColor(Theme.textMuted)
+                .lineSpacing(2)
+        }
+        .padding(14)
+        .glassCard(hasCustomBg: store.hasCustomBackground, cornerRadius: 18)
+    }
+
+    private func packRow(title: String, status: LocalPackStatus, key: String, from: String, to: String) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(Theme.textPrimary)
+                Text(status == .installed ? "离线可用 · 无需网络" : status.label)
+                    .font(.caption2)
+                    .foregroundColor(status == .installed ? Theme.success : Theme.textSecondary)
+            }
+
+            Spacer()
+
+            if status == .installed {
+                Label("已就绪", systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(Theme.success)
+            } else if status == .unsupported {
+                Text("需 iOS 18+")
+                    .font(.caption2)
+                    .foregroundColor(Theme.textMuted)
+            } else {
+                Button {
+                    downloadingKey = key
+                    Task { @MainActor in
+                        do {
+                            try await localEngine.downloadLanguagePack(from: from, to: to)
+                            session.showToast("已请求下载 \(title)")
+                        } catch {
+                            session.showToast(error.localizedDescription, seconds: 3.4)
+                        }
+                        downloadingKey = nil
+                    }
+                } label: {
+                    if downloadingKey == key {
+                        ProgressView().scaleEffect(0.75).tint(.white)
+                    } else {
+                        Text("下载语言包")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.white)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Theme.accent))
+                .buttonStyle(.plain)
+                .disabled(downloadingKey != nil)
+            }
+        }
+        .padding(11)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.chipBg))
     }
 }

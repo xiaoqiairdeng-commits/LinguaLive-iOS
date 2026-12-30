@@ -30,12 +30,16 @@ struct ConverseView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
-                MicControlDock(
-                    isRecording: session.isRecordingConverse,
-                    idleTitle: "开始双向对话",
-                    onToggle: { session.toggleRecording(for: "converse") },
-                    onFlush: { session.forceFlushCurrentSpeech() }
-                )
+                if session.isLocalMode {
+                    localDualMicDock
+                } else {
+                    MicControlDock(
+                        isRecording: session.isRecordingConverse,
+                        idleTitle: "开始双向对话",
+                        onToggle: { session.toggleRecording(for: "converse") },
+                        onFlush: { session.forceFlushCurrentSpeech() }
+                    )
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
@@ -323,6 +327,74 @@ struct ConverseView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .glassCard(hasCustomBg: store.hasCustomBackground, cornerRadius: 20)
         .rotationEffect(.degrees(rotated ? 180 : 0))
+    }
+
+    private var localDualMicDock: some View {
+        let foreignSide: LocalListenLang = session.converseForeignLang == .en ? .en : .ru
+        let foreignActive = session.isRecordingConverse && session.localListenLang == foreignSide
+        let zhActive = session.isRecordingConverse && session.localListenLang == .zh
+
+        return HStack(spacing: 10) {
+            Button {
+                session.toggleLocalConverseSide(foreignSide)
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: foreignActive ? "stop.fill" : "mic.fill")
+                        .font(.subheadline.weight(.bold))
+                    Text(foreignActive ? "停止收音" : "听\(session.converseForeignLang.title)")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 52)
+                .background(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(foreignActive ? Theme.danger : Theme.accentCyan)
+                )
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                session.toggleLocalConverseSide(.zh)
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: zhActive ? "stop.fill" : "mic.fill")
+                        .font(.subheadline.weight(.bold))
+                    Text(zhActive ? "停止收音" : "我说中文")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 52)
+                .background(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(zhActive ? Theme.danger : Theme.accent)
+                )
+            }
+            .buttonStyle(.plain)
+
+            if session.isRecordingConverse {
+                Button {
+                    session.forceFlushCurrentSpeech()
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "arrow.up.circle.fill").font(.system(size: 16))
+                        Text("切句").font(.caption2.weight(.medium))
+                    }
+                    .foregroundColor(Theme.textPrimary)
+                    .frame(width: 54, height: 52)
+                    .background(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(Theme.surfaceElevated)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .stroke(Theme.border, lineWidth: 1)
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 
     private var emptyConversePlaceholder: some View {
