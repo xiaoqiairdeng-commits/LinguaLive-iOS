@@ -152,8 +152,8 @@ enum TranslationAPI {
         if refineProfile.provider == .gemini {
             let lower = refineProfile.model.lowercased()
             if lower.contains("lite") {
-                refineProfile.model = "gemini-2.5-flash"
-                refineProfile.thinkingLevel = .off
+                refineProfile.model = "gemini-3.8-flash"
+                refineProfile.thinkingLevel = .low
             }
         }
 
@@ -210,7 +210,7 @@ enum TranslationAPI {
             switch profile.provider {
             case .gemini:
                 let root = normalizeRoot(profile.baseUrl, fallback: "https://generativelanguage.googleapis.com")
-                let model = profile.model.isEmpty ? "gemini-2.5-flash" : profile.model
+                let model = profile.model.isEmpty ? "gemini-3.5-flash-lite" : profile.model
                 let encodedModel = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? model
                 let encodedKey = apiKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? apiKey
                 guard let url = URL(string: "\(root)/v1beta/models/\(encodedModel):generateContent?key=\(encodedKey)") else {
@@ -274,7 +274,7 @@ enum TranslationAPI {
     private static func fallbackModels(for primaryModel: String) -> [String] {
         let lower = primaryModel.lowercased()
         var list = [primaryModel]
-        let candidates = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+        let candidates = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
         for c in candidates where c != lower {
             list.append(c)
         }
@@ -292,7 +292,7 @@ enum TranslationAPI {
         text: String?,
         onPartial: ((PartialTranslation) -> Void)?
     ) async throws -> TranslationResponse {
-        let primaryModel = profile.model.isEmpty ? "gemini-2.5-flash" : profile.model
+        let primaryModel = profile.model.isEmpty ? "gemini-3.5-flash-lite" : profile.model
         let modelsToTry = autoFallback ? fallbackModels(for: primaryModel) : [primaryModel]
 
         var lastError: Error = APIError.invalidResponse
@@ -300,7 +300,7 @@ enum TranslationAPI {
             var attemptProfile = profile
             attemptProfile.model = modelName
             if idx > 0 {
-                attemptProfile.thinkingLevel = .off
+                attemptProfile.thinkingLevel = modelName.contains("3.8") ? .low : .off
             }
             do {
                 return try await callGeminiSingle(
@@ -316,7 +316,7 @@ enum TranslationAPI {
             } catch let err as APIError {
                 lastError = err
                 switch err {
-                case .httpError(let status, _) where status == 503 || status == 500 || status == 429 || status == 504:
+                case .httpError(let status, _) where status == 503 || status == 500 || status == 429 || status == 504 || status == 404:
                     continue
                 default:
                     throw err
@@ -460,7 +460,7 @@ enum TranslationAPI {
         settings: AppSettings
     ) async throws -> String {
         let root = normalizeRoot(profile.baseUrl, fallback: "https://generativelanguage.googleapis.com")
-        let model = profile.provider == .gemini ? "gemini-2.5-flash-lite" : profile.model
+        let model = profile.provider == .gemini ? "gemini-3.5-flash-lite" : profile.model
         guard profile.provider == .gemini else { return sourceText }
         let encodedModel = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? model
         let encodedKey = apiKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? apiKey
@@ -475,7 +475,7 @@ enum TranslationAPI {
             "generationConfig": [
                 "temperature": 0.1,
                 "maxOutputTokens": 200,
-                "thinkingConfig": ["thinkingBudget": 0]
+                "thinkingConfig": ["thinkingLevel": "minimal"]
             ]
         ]
         let data = try await postJSON(url: url, payload: payload, headers: [:], timeout: 15)

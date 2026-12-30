@@ -24,16 +24,20 @@ final class AppStore: ObservableObject {
            let decoded = try? JSONDecoder().decode(PersistedState.self, from: data) {
             var loadedProfiles = decoded.profiles.isEmpty ? ModelProfile.defaultProfiles : decoded.profiles
 
-            // Auto-inject Gemini 2.5 Flash (high Russian accuracy + stable) for existing users
-            if !loadedProfiles.contains(where: { $0.model == "gemini-2.5-flash" }),
-               let flashDefault = ModelProfile.defaultProfiles.first(where: { $0.id == "gemini-25-flash" }) {
-                var inserted = flashDefault
-                if let existingGeminiKey = loadedProfiles.first(where: {
-                    $0.provider == .gemini && !$0.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                })?.apiKey {
-                    inserted.apiKey = existingGeminiKey
+            // Remove retired gemini-2.5-flash preset if present
+            loadedProfiles.removeAll { $0.id == "gemini-25-flash" && $0.model == "gemini-2.5-flash" }
+
+            // Restore mismatched model IDs for built-in profiles if accidentally overwritten
+            for i in loadedProfiles.indices {
+                if loadedProfiles[i].id == "gemini-38-flash" && loadedProfiles[i].model == "gemini-3.5-flash-lite" {
+                    loadedProfiles[i].model = "gemini-3.8-flash"
+                } else if loadedProfiles[i].id == "gemini-25-lite" && loadedProfiles[i].model == "gemini-3.5-flash-lite" {
+                    loadedProfiles[i].model = "gemini-2.5-flash-lite"
                 }
-                loadedProfiles.insert(inserted, at: 0)
+            }
+
+            if loadedProfiles.isEmpty {
+                loadedProfiles = ModelProfile.defaultProfiles
             }
 
             // Share any existing Gemini API Key with other Gemini profiles that are blank
@@ -60,14 +64,14 @@ final class AppStore: ObservableObject {
             self.favorites = decoded.favorites
         } else {
             self.profiles = ModelProfile.defaultProfiles
-            self.activeProfileId = ModelProfile.defaultProfiles.first?.id ?? "gemini-25-flash"
+            self.activeProfileId = ModelProfile.defaultProfiles.first?.id ?? "gemini-38-flash"
             self.settings = AppSettings()
             self.history = []
             self.favorites = []
         }
 
         if !self.profiles.contains(where: { $0.id == self.activeProfileId }) {
-            self.activeProfileId = self.profiles.first?.id ?? "gemini-25-flash"
+            self.activeProfileId = self.profiles.first?.id ?? "gemini-38-flash"
         }
 
         if let bgData = try? Data(contentsOf: bgImageURL),

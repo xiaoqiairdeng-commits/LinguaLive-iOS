@@ -5,6 +5,7 @@ import UIKit
 @MainActor
 final class SessionController: ObservableObject {
     let store: AppStore
+    let localEngine = LocalTranslationEngine()
 
     // Listen view state — default `.ru` means: ZH -> RU, RU/EN -> ZH
     @Published var listenTargetMode: TargetMode = .ru
@@ -18,12 +19,15 @@ final class SessionController: ObservableObject {
     @Published var converseAutoSpeak: Bool = true
     @Published var converseItems: [TranslationItem] = []
 
-    // Text view state — default `.ru` means: ZH -> RU, RU/EN -> ZH
+    // Text view state
     @Published var textInput: String = ""
     @Published var textTargetMode: TargetMode = .ru
     @Published var textDetailed: Bool = false
     @Published var textTranslating: Bool = false
     @Published var lastTextResult: TranslationItem?
+
+    // Local engine listening language
+    @Published var localListenLang: LocalListenLang = .ru
 
     // Per-card refinement tracking
     @Published var refiningItemId: String? = nil
@@ -36,91 +40,88 @@ final class SessionController: ObservableObject {
     @Published var statusText: String = ""
     @Published var toastMessage: String? = nil
 
-    private let recorder = SmartAudioRecorder()
+    private let cloudRecorder = SmartAudioRecorder()
+    private let localSpeech = LocalSpeechRecognizer()
     private let tts = TTSManager()
     private var toastTask: Task<Void, Never>?
+    private var activeLocalDraftId: String? = nil
 
     init(store: AppStore) {
         self.store = store
         self.converseForeignLang = store.settings.defaultForeign
         self.listenTargetMode = store.settings.defaultForeign == .en ? .en : .ru
         self.textTargetMode = self.listenTargetMode
+        self.localListenLang = store.settings.defaultForeign == .en ? .en : .ru
 
         syncRecorderConfig()
-
-        recorder.onLevel = { [weak self] rms, speaking, sec in
-            Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                self.audioLevel = rms
-                self.isSpeakingDetected = speaking
-                self.speechSeconds = sec
-                if speaking {
-                    self.statusText = self.activeMode == "listen"
-                        ? "检测到说话，实时收音中..."
-                        : "正在收音，停顿后自动翻译..."
-                }
-            }
-        }
-
-        recorder.onStateChange = { [weak self] state in
-            Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                switch state {
-                case "listening":
-                    self.isSpeakingDetected = false
-                    self.statusText = self.activeMode == "listen"
-                        ? "正在聆听 · 中 / 俄 / 英"
-                        : "双向监听中，直接说话即可..."
-                case "speaking":
-                    self.isSpeakingDetected = true
-                    self.statusText = "检测到人声..."
-                case "idle":
-                    self.isSpeakingDetected = false
-                    self.audioLevel = 0
-                    self.speechSeconds = 0
-                default:
-                    break
-                }
-            }
-        }
-
-        recorder.onChunk = { [weak self] base64, mimeType, _ in
-            Task { @MainActor [weak self] in
-                guard let self = self, let mode = self.activeMode else { return }
-                await self.handleAudioChunk(mode: mode, audioBase64: base64, audioMimeType: mimeType)
-            }
-        }
+        setupCloudRecorderCallbacks()
+        setupLocalSpeechCallbacks()
 
         tts.onSpeakingStateChanged = { [weak self] speaking in
             Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                if self.activeMode != nil {
-                    self.recorder.setPaused(speaking)
-                    if speaking {
-                        self.statusText = "正在语音播报..."
-                    } else {
-                        self.statusText = self.activeMode == "listen"
-                            ? "正在聆听 · 中 / 俄 / 英"
-                            : "双向监听中，直接说话即可..."
-                    }
+                guard let self = self, self.activeMode != nil else { return }
+                if self.isLocalMode {
+                    self.localSpeech.setPaused(speaking)
+                } else {
+                    self.cloudRecorder.setPaused(speaking)
+                }
+                if speaking {
+                    self.statusText = "正在语音播报..."
+                } else {
+                    self.statusText = self.idleListeningStatus(for: self.activeMode ?? "listen")
                 }
             }
         }
     }
 
+    var isLocalMode: Bool {
+        store.settings.engineMode == .local
+    }
+
+    var isRecordingListen: Bool { activeMode == "listen" }
+    var isRecordingConverse: Bool { activeMode == "converse" }
+
+    func setEngineMode(_ mode: EngineMode) {
+        guard store.settings.engineMode != mode else { return }
+        if activeMode != nil {
+            stopRecording()
+        }
+        if mode == .local && !LocalTranslationEngine.isSupportedOnDevice {
+            showToast("本地离线翻译包需要 iOS 18 及以上系统", seconds: 3.0)
+            return
+        }
+        store.settings.engineMode = mode
+        store.save()
+        impactHaptic(.light)
+        showToast(mode == .local ? "已切至本地极速模式 · 离线秒译" : "已切至云端 AI 模式 · 全自动混说")
+    }
+
+    func setLocalListenLang(_ lang: LocalListenLang) {
+        localListenLang = lang
+        if activeMode != nil && isLocalMode {
+            activeLocalDraftId = nil
+            localSpeech.switchLanguage(lang)
+            statusText = idleListeningStatus(for: activeMode ?? "listen")
+        }
+    }
+
+    func cycleLocalListenLang() {
+        let all: [LocalListenLang] = [.ru, .en, .zh]
+        let idx = all.firstIndex(of: localListenLang) ?? 0
+        setLocalListenLang(all[(idx + 1) % all.count])
+    }
+
     func syncRecorderConfig() {
         let s = store.settings
-        recorder.updateConfig(
+        cloudRecorder.updateConfig(
             RecorderConfig(
                 vadThreshold: Float(s.vadThreshold),
                 silenceMs: s.silenceMs,
                 maxChunkSec: s.maxChunkSec
             )
         )
+        localSpeech.updateSilenceMs(s.silenceMs)
     }
-
-    var isRecordingListen: Bool { activeMode == "listen" }
-    var isRecordingConverse: Bool { activeMode == "converse" }
 
     func showToast(_ message: String, seconds: Double = 2.4) {
         toastTask?.cancel()
@@ -143,11 +144,54 @@ final class SessionController: ObservableObject {
         }
     }
 
+    /// Face-to-face dual button helper for Local mode: tap either "听俄/英" or "我说中文".
+    func toggleLocalConverseSide(_ lang: LocalListenLang) {
+        if activeMode == "converse" && isLocalMode {
+            if localListenLang == lang {
+                stopRecording()
+            } else {
+                impactHaptic(.light)
+                setLocalListenLang(lang)
+            }
+            return
+        }
+        localListenLang = lang
+        Task {
+            await startRecording(for: "converse")
+        }
+    }
+
     func startRecording(for mode: String) async {
+        if activeMode != nil {
+            stopRecording()
+        }
+
+        syncRecorderConfig()
+
+        if isLocalMode {
+            guard LocalTranslationEngine.isSupportedOnDevice else {
+                showToast("本地离线翻译需要 iOS 18+，请切回云端模式", seconds: 3.2)
+                return
+            }
+            activeMode = mode
+            activeLocalDraftId = nil
+            statusText = "正在开启本地极速收音..."
+            impactHaptic(.medium)
+            do {
+                try await localSpeech.start(lang: localListenLang)
+            } catch {
+                activeMode = nil
+                statusText = ""
+                showToast(error.localizedDescription, seconds: 3.6)
+            }
+            return
+        }
+
+        // Cloud Gemini audio mode
         let profile = store.activeProfile
         let resolvedKey = store.effectiveApiKey(for: profile)
         if resolvedKey.isEmpty {
-            showToast("请先在「设置」页填入 API Key", seconds: 3.0)
+            showToast("请先在「设置」页填入 API Key，或切至本地极速模式", seconds: 3.2)
             return
         }
         if !profile.supportsAudio {
@@ -155,18 +199,13 @@ final class SessionController: ObservableObject {
             return
         }
 
-        if activeMode != nil {
-            stopRecording()
-        }
-
-        syncRecorderConfig()
         TranslationAPI.prewarmConnection(profile: profile)
         activeMode = mode
         statusText = "正在开启麦克风..."
         impactHaptic(.medium)
 
         do {
-            try await recorder.start()
+            try await cloudRecorder.start()
         } catch {
             activeMode = nil
             statusText = ""
@@ -176,10 +215,15 @@ final class SessionController: ObservableObject {
 
     func stopRecording() {
         tts.stopAll()
-        recorder.stop()
+        if isLocalMode {
+            localSpeech.stop()
+        } else {
+            cloudRecorder.stop()
+        }
         if activeMode != nil {
             impactHaptic(.light)
         }
+        activeLocalDraftId = nil
         activeMode = nil
         statusText = ""
         audioLevel = 0
@@ -190,7 +234,11 @@ final class SessionController: ObservableObject {
     func forceFlushCurrentSpeech() {
         guard activeMode != nil else { return }
         impactHaptic(.light)
-        recorder.flushNow(keepTailOverlap: false)
+        if isLocalMode {
+            localSpeech.flushNow()
+        } else {
+            cloudRecorder.flushNow(keepTailOverlap: false)
+        }
     }
 
     func speak(text: String, lang: String) {
@@ -201,9 +249,11 @@ final class SessionController: ObservableObject {
         switch tab {
         case .listen:
             listenItems.removeAll()
+            activeLocalDraftId = nil
             showToast("已清空听译记录")
         case .converse:
             converseItems.removeAll()
+            activeLocalDraftId = nil
             showToast("已清空对话记录")
         case .text:
             textInput = ""
@@ -227,7 +277,7 @@ final class SessionController: ObservableObject {
         let profile = store.activeProfile
         let resolvedKey = store.effectiveApiKey(for: profile)
         guard !resolvedKey.isEmpty else {
-            showToast("请先配置 API Key")
+            showToast("精修需要云端模型，请先在「设置」填入 Google API Key", seconds: 3.2)
             return
         }
 
@@ -261,7 +311,7 @@ final class SessionController: ObservableObject {
             if let ex = res.examples, !ex.isEmpty { updated.examples = ex }
             replaceItem(updated, mode: mode)
             store.addHistory(updated)
-            showToast("精修完成 · \(elapsed)s")
+            showToast("云端精修完成 · \(elapsed)s")
         } catch {
             showToast(TranslationAPI.friendlyError(error), seconds: 3.4)
         }
@@ -273,10 +323,67 @@ final class SessionController: ObservableObject {
             showToast("请先输入需要翻译的内容")
             return
         }
+
+        // Fast pure offline local path when in Local mode and Detailed mode is off
+        if isLocalMode && !textDetailed {
+            textTranslating = true
+            let started = Date()
+            defer { textTranslating = false }
+
+            let srcCode = LocalTranslationEngine.detectLanguageCode(for: trimmed)
+            do {
+                let primaryTarget = resolveLocalTarget(sourceLang: srcCode, mode: "text", targetMode: textTargetMode)
+                var zhOut: String?
+                var ruOut: String?
+                var enOut: String?
+
+                let primaryTranslation: String
+                if textTargetMode == .trilingual {
+                    zhOut = srcCode == "ZH" ? trimmed : (try await localEngine.translate(text: trimmed, from: srcCode, to: "ZH"))
+                    ruOut = srcCode == "RU" ? trimmed : (try await localEngine.translate(text: trimmed, from: srcCode, to: "RU"))
+                    enOut = srcCode == "EN" ? trimmed : (try await localEngine.translate(text: trimmed, from: srcCode, to: "EN"))
+                    if primaryTarget == "ZH" {
+                        primaryTranslation = zhOut ?? trimmed
+                    } else if primaryTarget == "RU" {
+                        primaryTranslation = ruOut ?? trimmed
+                    } else {
+                        primaryTranslation = enOut ?? trimmed
+                    }
+                } else {
+                    primaryTranslation = try await localEngine.translate(text: trimmed, from: srcCode, to: primaryTarget)
+                }
+
+                let elapsed = String(format: "%.2f", Date().timeIntervalSince(started))
+                let item = TranslationItem(
+                    id: "ltxt_\(UUID().uuidString.prefix(8))",
+                    createdAt: Date(),
+                    mode: "text",
+                    pending: false,
+                    elapsedSec: elapsed,
+                    sourceLang: srcCode,
+                    sourceText: trimmed,
+                    primaryTarget: primaryTarget,
+                    primaryTranslation: primaryTranslation,
+                    zh: zhOut,
+                    ru: ruOut,
+                    en: enOut,
+                    ruStress: nil,
+                    notes: nil,
+                    examples: nil
+                )
+                lastTextResult = item
+                store.addHistory(item)
+            } catch {
+                showToast(error.localizedDescription, seconds: 3.6)
+            }
+            return
+        }
+
+        // Cloud AI path (also used when Detailed Russian grammar/stress mode is enabled)
         let profile = store.activeProfile
         let resolvedKey = store.effectiveApiKey(for: profile)
         if resolvedKey.isEmpty {
-            showToast("请先在「设置」页填入 API Key", seconds: 3.0)
+            showToast("请先在「设置」页填入 API Key，或关闭精翻使用本地模式", seconds: 3.2)
             return
         }
 
@@ -326,9 +433,228 @@ final class SessionController: ObservableObject {
         }
     }
 
-    // MARK: - Private Audio Pipeline
+    // MARK: - Setup Callbacks
 
-    private func handleAudioChunk(mode: String, audioBase64: String, audioMimeType: String) async {
+    private func idleListeningStatus(for mode: String) -> String {
+        if isLocalMode {
+            return "本地极速 · 正在\(localListenLang.shortBadge)..."
+        }
+        return mode == "listen"
+            ? "正在聆听 · 中 / 俄 / 英"
+            : "双向监听中，直接说话即可..."
+    }
+
+    private func setupCloudRecorderCallbacks() {
+        cloudRecorder.onLevel = { [weak self] rms, speaking, sec in
+            Task { @MainActor [weak self] in
+                guard let self = self, !self.isLocalMode else { return }
+                self.audioLevel = rms
+                self.isSpeakingDetected = speaking
+                self.speechSeconds = sec
+                if speaking {
+                    self.statusText = self.activeMode == "listen"
+                        ? "检测到说话，实时收音中..."
+                        : "正在收音，停顿后自动翻译..."
+                }
+            }
+        }
+
+        cloudRecorder.onStateChange = { [weak self] state in
+            Task { @MainActor [weak self] in
+                guard let self = self, !self.isLocalMode else { return }
+                switch state {
+                case "listening":
+                    self.isSpeakingDetected = false
+                    self.statusText = self.idleListeningStatus(for: self.activeMode ?? "listen")
+                case "speaking":
+                    self.isSpeakingDetected = true
+                    self.statusText = "检测到人声..."
+                case "idle":
+                    self.isSpeakingDetected = false
+                    self.audioLevel = 0
+                    self.speechSeconds = 0
+                default:
+                    break
+                }
+            }
+        }
+
+        cloudRecorder.onChunk = { [weak self] base64, mimeType, _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, let mode = self.activeMode, !self.isLocalMode else { return }
+                await self.handleCloudAudioChunk(mode: mode, audioBase64: base64, audioMimeType: mimeType)
+            }
+        }
+    }
+
+    private func setupLocalSpeechCallbacks() {
+        localSpeech.onLevel = { [weak self] rms, speaking, sec in
+            guard let self = self, self.isLocalMode else { return }
+            self.audioLevel = rms
+            self.isSpeakingDetected = speaking
+            self.speechSeconds = sec
+        }
+
+        localSpeech.onStateChange = { [weak self] state in
+            guard let self = self, self.isLocalMode else { return }
+            switch state {
+            case "listening":
+                self.isSpeakingDetected = false
+                self.statusText = self.idleListeningStatus(for: self.activeMode ?? "listen")
+            case "speaking":
+                self.isSpeakingDetected = true
+                self.statusText = "本地识别中 · \(self.localListenLang.shortBadge)..."
+            case "idle":
+                self.isSpeakingDetected = false
+                self.audioLevel = 0
+                self.speechSeconds = 0
+            default:
+                break
+            }
+        }
+
+        localSpeech.onError = { [weak self] msg in
+            guard let self = self else { return }
+            self.showToast(msg, seconds: 3.6)
+            self.stopRecording()
+        }
+
+        localSpeech.onInterim = { [weak self] partialText, spokenLang in
+            guard let self = self, let mode = self.activeMode, self.isLocalMode else { return }
+            self.updateLocalInterimCard(mode: mode, text: partialText, spokenLang: spokenLang)
+        }
+
+        localSpeech.onFinalSentence = { [weak self] finalText, spokenLang in
+            guard let self = self, let mode = self.activeMode, self.isLocalMode else { return }
+            let draftId = self.activeLocalDraftId
+            self.activeLocalDraftId = nil
+            Task { @MainActor [weak self] in
+                await self?.handleLocalFinalSentence(mode: mode, existingId: draftId, text: finalText, spokenLang: spokenLang)
+            }
+        }
+    }
+
+    // MARK: - Local Offline Translation Pipeline
+
+    private func resolveLocalTarget(sourceLang: String, mode: String, targetMode: TargetMode) -> String {
+        let src = sourceLang.uppercased()
+        if src == "RU" || src == "EN" {
+            return "ZH"
+        }
+        // Source is Chinese -> translate into chosen target language
+        if mode == "converse" {
+            return converseForeignLang.rawValue
+        }
+        switch targetMode {
+        case .ru: return "RU"
+        case .en: return "EN"
+        case .zh: return "ZH"
+        case .trilingual, .auto: return store.settings.defaultForeign.rawValue
+        }
+    }
+
+    private func updateLocalInterimCard(mode: String, text: String, spokenLang: LocalListenLang) {
+        let srcCode = spokenLang.rawValue
+        let targetCode = resolveLocalTarget(sourceLang: srcCode, mode: mode, targetMode: listenTargetMode)
+
+        if let existingId = activeLocalDraftId {
+            if mode == "listen", let idx = listenItems.firstIndex(where: { $0.id == existingId }) {
+                listenItems[idx].sourceLang = srcCode
+                listenItems[idx].primaryTarget = targetCode
+                listenItems[idx].sourceText = text
+                return
+            }
+            if mode == "converse", let idx = converseItems.firstIndex(where: { $0.id == existingId }) {
+                converseItems[idx].sourceLang = srcCode
+                converseItems[idx].primaryTarget = targetCode
+                converseItems[idx].sourceText = text
+                return
+            }
+        }
+
+        let newId = "loc_\(UUID().uuidString.prefix(8))"
+        activeLocalDraftId = newId
+        var item = TranslationItem.placeholder(id: newId, mode: mode, fallbackText: text)
+        item.sourceLang = srcCode
+        item.primaryTarget = targetCode
+        if mode == "listen" {
+            listenItems.append(item)
+        } else {
+            converseItems.append(item)
+        }
+    }
+
+    private func handleLocalFinalSentence(mode: String, existingId: String?, text: String, spokenLang: LocalListenLang) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            if let existingId = existingId { removeItem(id: existingId, mode: mode) }
+            return
+        }
+
+        let itemId = existingId ?? "loc_\(UUID().uuidString.prefix(8))"
+        let srcCode = spokenLang.rawValue
+        let targetModeForView = mode == "listen" ? listenTargetMode : .auto
+        let targetCode = resolveLocalTarget(sourceLang: srcCode, mode: mode, targetMode: targetModeForView)
+
+        if existingId == nil {
+            var item = TranslationItem.placeholder(id: itemId, mode: mode, fallbackText: trimmed)
+            item.sourceLang = srcCode
+            item.primaryTarget = targetCode
+            if mode == "listen" { listenItems.append(item) } else { converseItems.append(item) }
+        }
+
+        let started = Date()
+        do {
+            var zhOut: String?
+            var ruOut: String?
+            var enOut: String?
+            let translated: String
+
+            if mode == "listen" && listenTargetMode == .trilingual {
+                zhOut = srcCode == "ZH" ? trimmed : (try await localEngine.translate(text: trimmed, from: srcCode, to: "ZH"))
+                ruOut = srcCode == "RU" ? trimmed : (try await localEngine.translate(text: trimmed, from: srcCode, to: "RU"))
+                enOut = srcCode == "EN" ? trimmed : (try await localEngine.translate(text: trimmed, from: srcCode, to: "EN"))
+                translated = targetCode == "ZH" ? (zhOut ?? trimmed) : (targetCode == "RU" ? (ruOut ?? trimmed) : (enOut ?? trimmed))
+            } else {
+                translated = try await localEngine.translate(text: trimmed, from: srcCode, to: targetCode)
+            }
+
+            let elapsed = String(format: "%.2f", Date().timeIntervalSince(started))
+            let entry = TranslationItem(
+                id: itemId,
+                createdAt: Date(),
+                mode: mode,
+                pending: false,
+                elapsedSec: elapsed,
+                sourceLang: srcCode,
+                sourceText: trimmed,
+                primaryTarget: targetCode,
+                primaryTranslation: translated,
+                zh: zhOut,
+                ru: ruOut,
+                en: enOut,
+                ruStress: nil,
+                notes: nil,
+                examples: nil
+            )
+
+            replaceItem(entry, mode: mode)
+            store.addHistory(entry)
+
+            if mode == "converse" && converseAutoSpeak && !translated.isEmpty {
+                tts.enqueue(text: translated, lang: targetCode, speed: store.settings.ttsSpeed)
+            } else if mode == "listen" && listenAutoSpeak && !translated.isEmpty {
+                tts.enqueue(text: translated, lang: targetCode, speed: store.settings.ttsSpeed)
+            }
+        } catch {
+            removeItem(id: itemId, mode: mode)
+            showToast(error.localizedDescription, seconds: 3.6)
+        }
+    }
+
+    // MARK: - Cloud Gemini Audio Pipeline
+
+    private func handleCloudAudioChunk(mode: String, audioBase64: String, audioMimeType: String) async {
         let placeholderId = "p_\(UUID().uuidString.prefix(8))"
         let placeholder = TranslationItem.placeholder(id: placeholderId, mode: mode, fallbackText: nil)
 
