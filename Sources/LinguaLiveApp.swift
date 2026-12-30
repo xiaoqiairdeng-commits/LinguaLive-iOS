@@ -78,7 +78,7 @@ struct RootContainerView: View {
 
     private var topHeaderBar: some View {
         let profile = store.activeProfile
-        let ready = !profile.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let ready = !store.effectiveApiKey(for: profile).isEmpty
 
         return HStack(spacing: 10) {
             Button {
