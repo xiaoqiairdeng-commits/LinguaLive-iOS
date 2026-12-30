@@ -1,0 +1,182 @@
+import SwiftUI
+import UIKit
+
+@main
+struct LinguaLiveApp: App {
+    @StateObject private var store: AppStore
+    @StateObject private var session: SessionController
+
+    @MainActor
+    init() {
+        let appStore = AppStore()
+        _store = StateObject(wrappedValue: appStore)
+        _session = StateObject(wrappedValue: SessionController(store: appStore))
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            RootContainerView(store: store, session: session)
+                .preferredColorScheme(.dark)
+        }
+    }
+}
+
+struct RootContainerView: View {
+    @ObservedObject var store: AppStore
+    @ObservedObject var session: SessionController
+
+    @State private var selectedTab: AppTab = .listen
+    @State private var showModelSwitcher = false
+
+    var body: some View {
+        ZStack {
+            ChatBackgroundView(store: store)
+
+            VStack(spacing: 0) {
+                topHeaderBar
+
+                Group {
+                    switch selectedTab {
+                    case .listen:
+                        ListenView(store: store, session: session)
+                    case .converse:
+                        ConverseView(store: store, session: session)
+                    case .text:
+                        TextTranslateView(store: store, session: session)
+                    case .settings:
+                        SettingsView(store: store, session: session)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                bottomTabBar
+            }
+
+            if let toast = session.toastMessage {
+                VStack {
+                    ToastBannerView(message: toast)
+                        .padding(.top, 58)
+                    Spacer()
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(50)
+                .allowsHitTesting(false)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: session.toastMessage)
+        .sheet(isPresented: $showModelSwitcher) {
+            ModelSwitcherSheet(store: store) {
+                selectedTab = .settings
+            }
+        }
+        .onChange(of: selectedTab) { _ in
+            if session.activeMode != nil {
+                session.stopRecording()
+            }
+        }
+    }
+
+    private var topHeaderBar: some View {
+        let profile = store.activeProfile
+        let ready = !profile.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        return HStack(spacing: 10) {
+            Button {
+                showModelSwitcher = true
+            } label: {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(ready ? Theme.success : Theme.danger)
+                        .frame(width: 8, height: 8)
+                    Text(profile.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(Theme.textPrimary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(Theme.textSecondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(
+                    Capsule()
+                        .fill(Color(hex: 0x161B2A).opacity(0.86))
+                        .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+                )
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            if selectedTab != .settings {
+                Button {
+                    session.clearCurrentTab(selectedTab)
+                } label: {
+                    Text("清空")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(Theme.textSecondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color.white.opacity(0.07)))
+                }
+                .buttonStyle(.plain)
+
+                if selectedTab == .listen || selectedTab == .converse {
+                    Button {
+                        if let exported = session.exportText(for: selectedTab) {
+                            UIPasteboard.general.string = exported
+                            session.showToast("已复制整场双语记录")
+                        } else {
+                            session.showToast("当前没有可导出的记录")
+                        }
+                    } label: {
+                        Text("导出")
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(Theme.textSecondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Color.white.opacity(0.07)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color(hex: 0x0B0D12).opacity(store.hasCustomBackground ? 0.55 : 0.92))
+    }
+
+    private var bottomTabBar: some View {
+        HStack(spacing: 0) {
+            ForEach(AppTab.allCases) { tab in
+                let isSelected = selectedTab == tab
+                Button {
+                    selectedTab = tab
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: tab.systemImage)
+                            .font(.system(size: 18, weight: isSelected ? .semibold : .regular))
+                        Text(tab.title)
+                            .font(.caption2.weight(isSelected ? .semibold : .regular))
+                    }
+                    .foregroundColor(isSelected ? Theme.accentCyan : Theme.textSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 9)
+                    .padding(.bottom, 6)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .background(
+            Color(hex: 0x0E111A)
+                .opacity(store.hasCustomBackground ? 0.82 : 0.96)
+                .ignoresSafeArea(edges: .bottom)
+        )
+        .overlay(
+            Rectangle()
+                .fill(Theme.border)
+                .frame(height: 0.6),
+            alignment: .top
+        )
+    }
+}

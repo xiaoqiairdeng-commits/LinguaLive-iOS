@@ -1,0 +1,377 @@
+import Foundation
+import SwiftUI
+import UIKit
+
+@MainActor
+final class SessionController: ObservableObject {
+    let store: AppStore
+
+    // Listen view state
+    @Published var listenTargetMode: TargetMode = .auto
+    @Published var listenAutoSpeak: Bool = false
+    @Published var listenItems: [TranslationItem] = []
+
+    // Converse view state
+    @Published var converseForeignLang: ForeignLang = .ru
+    @Published var converseAutoFollowed: Bool = false
+    @Published var converseSplitMode: Bool = false
+    @Published var converseAutoSpeak: Bool = true
+    @Published var converseItems: [TranslationItem] = []
+
+    // Text view state
+    @Published var textInput: String = ""
+    @Published var textTargetMode: TargetMode = .auto
+    @Published var textDetailed: Bool = false
+    @Published var textTranslating: Bool = false
+    @Published var lastTextResult: TranslationItem?
+
+    // Recording & live feedback state
+    @Published var activeMode: String? = nil // "listen" | "converse"
+    @Published var isSpeakingDetected: Bool = false
+    @Published var audioLevel: Float = 0
+    @Published var speechSeconds: Double = 0
+    @Published var statusText: String = ""
+    @Published var toastMessage: String? = nil
+
+    private let recorder = SmartAudioRecorder()
+    private let tts = TTSManager()
+    private var toastTask: Task<Void, Never>?
+
+    init(store: AppStore) {
+        self.store = store
+        self.converseForeignLang = store.settings.defaultForeign
+
+        syncRecorderConfig()
+
+        recorder.onLevel = { [weak self] rms, speaking, sec in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.audioLevel = rms
+                self.isSpeakingDetected = speaking
+                self.speechSeconds = sec
+                if speaking {
+                    self.statusText = self.activeMode == "listen"
+                        ? "检测到说话，实时收音中..."
+                        : "正在收音，停顿后自动翻译..."
+                }
+            }
+        }
+
+        recorder.onStateChange = { [weak self] state in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                switch state {
+                case "listening":
+                    self.isSpeakingDetected = false
+                    self.statusText = self.activeMode == "listen"
+                        ? "正在聆听中 / 俄 / 英..."
+                        : "双向监听中，直接说话即可..."
+                case "speaking":
+                    self.isSpeakingDetected = true
+                    self.statusText = "检测到人声..."
+                case "idle":
+                    self.isSpeakingDetected = false
+                    self.audioLevel = 0
+                    self.speechSeconds = 0
+                default:
+                    break
+                }
+            }
+        }
+
+        recorder.onChunk = { [weak self] base64, _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, let mode = self.activeMode else { return }
+                await self.handleAudioChunk(mode: mode, wavBase64: base64)
+            }
+        }
+
+        tts.onSpeakingStateChanged = { [weak self] speaking in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if self.activeMode != nil {
+                    self.recorder.setPaused(speaking)
+                    if speaking {
+                        self.statusText = "正在语音播报..."
+                    } else {
+                        self.statusText = self.activeMode == "listen"
+                            ? "正在聆听中 / 俄 / 英..."
+                            : "双向监听中，直接说话即可..."
+                    }
+                }
+            }
+        }
+    }
+
+    func syncRecorderConfig() {
+        let s = store.settings
+        recorder.updateConfig(
+            RecorderConfig(
+                vadThreshold: Float(s.vadThreshold),
+                silenceMs: s.silenceMs,
+                maxChunkSec: s.maxChunkSec
+            )
+        )
+    }
+
+    var isRecordingListen: Bool { activeMode == "listen" }
+    var isRecordingConverse: Bool { activeMode == "converse" }
+
+    func showToast(_ message: String, seconds: Double = 2.4) {
+        toastTask?.cancel()
+        toastMessage = message
+        toastTask = Task {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            if !Task.isCancelled {
+                toastMessage = nil
+            }
+        }
+    }
+
+    func toggleRecording(for mode: String) {
+        if activeMode == mode {
+            stopRecording()
+            return
+        }
+        Task {
+            await startRecording(for: mode)
+        }
+    }
+
+    func startRecording(for mode: String) async {
+        let profile = store.activeProfile
+        if profile.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            showToast("请先在「设置」页填入 API Key", seconds: 3.0)
+            return
+        }
+        if !profile.supportsAudio {
+            showToast("当前模型仅支持文本，请顶部切换为 Gemini 原生音频模型", seconds: 3.5)
+            return
+        }
+
+        if activeMode != nil {
+            stopRecording()
+        }
+
+        syncRecorderConfig()
+        activeMode = mode
+        statusText = "正在开启麦克风..."
+        impactHaptic(.medium)
+
+        do {
+            try await recorder.start()
+        } catch {
+            activeMode = nil
+            statusText = ""
+            showToast(error.localizedDescription, seconds: 3.6)
+        }
+    }
+
+    func stopRecording() {
+        tts.stopAll()
+        recorder.stop()
+        if activeMode != nil {
+            impactHaptic(.light)
+        }
+        activeMode = nil
+        statusText = ""
+        audioLevel = 0
+        speechSeconds = 0
+        isSpeakingDetected = false
+    }
+
+    func forceFlushCurrentSpeech() {
+        guard activeMode != nil else { return }
+        impactHaptic(.light)
+        recorder.flushNow(keepTailOverlap: false)
+    }
+
+    func speak(text: String, lang: String) {
+        tts.speakImmediately(text: text, lang: lang, speed: store.settings.ttsSpeed)
+    }
+
+    func clearCurrentTab(_ tab: AppTab) {
+        switch tab {
+        case .listen:
+            listenItems.removeAll()
+            showToast("已清空听译记录")
+        case .converse:
+            converseItems.removeAll()
+            showToast("已清空对话记录")
+        case .text:
+            textInput = ""
+            lastTextResult = nil
+        case .settings:
+            break
+        }
+    }
+
+    func exportText(for tab: AppTab) -> String? {
+        let list = tab == .converse ? converseItems : listenItems
+        let valid = list.filter { !$0.pending && !$0.sourceText.isEmpty }
+        guard !valid.isEmpty else { return nil }
+        return valid.map { item in
+            "[\(item.sourceLang) -> \(item.primaryTarget)]\n\(item.sourceText)\n\(item.primaryTranslation)"
+        }.joined(separator: "\n\n")
+    }
+
+    func translateInputText() async {
+        let trimmed = textInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            showToast("请先输入需要翻译的内容")
+            return
+        }
+        let profile = store.activeProfile
+        if profile.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            showToast("请先在「设置」页填入 API Key", seconds: 3.0)
+            return
+        }
+
+        textTranslating = true
+        let started = Date()
+        defer { textTranslating = false }
+
+        do {
+            let res = try await TranslationAPI.translate(
+                profile: profile,
+                settings: store.settings,
+                mode: "text",
+                targetMode: textTargetMode,
+                lastForeignLang: store.settings.defaultForeign,
+                detailed: textDetailed,
+                audioBase64: nil,
+                text: trimmed,
+                context: []
+            )
+            let elapsed = String(format: "%.1f", Date().timeIntervalSince(started))
+            if res.empty {
+                showToast("未识别到可翻译内容")
+                return
+            }
+            let item = TranslationItem(
+                id: "txt_\(UUID().uuidString.prefix(8))",
+                createdAt: Date(),
+                mode: "text",
+                pending: false,
+                elapsedSec: elapsed,
+                sourceLang: res.sourceLang,
+                sourceText: res.sourceText.isEmpty ? trimmed : res.sourceText,
+                primaryTarget: res.primaryTarget,
+                primaryTranslation: res.primaryTranslation,
+                zh: res.zh,
+                ru: res.ru,
+                en: res.en,
+                ruStress: res.ruStress,
+                notes: res.notes,
+                examples: res.examples
+            )
+            lastTextResult = item
+            store.addHistory(item)
+        } catch {
+            showToast(TranslationAPI.friendlyError(error), seconds: 3.8)
+        }
+    }
+
+    // MARK: - Private Audio Pipeline
+
+    private func handleAudioChunk(mode: String, wavBase64: String) async {
+        let placeholderId = "p_\(UUID().uuidString.prefix(8))"
+        let placeholder = TranslationItem.placeholder(id: placeholderId, mode: mode, fallbackText: nil)
+
+        if mode == "listen" {
+            listenItems.append(placeholder)
+        } else {
+            converseItems.append(placeholder)
+        }
+
+        let currentList = mode == "listen" ? listenItems : converseItems
+        let context = currentList.filter { !$0.pending && !$0.sourceText.isEmpty }.suffix(3)
+
+        let started = Date()
+        do {
+            let res = try await TranslationAPI.translate(
+                profile: store.activeProfile,
+                settings: store.settings,
+                mode: mode,
+                targetMode: mode == "listen" ? listenTargetMode : .auto,
+                lastForeignLang: converseForeignLang,
+                detailed: false,
+                audioBase64: wavBase64,
+                text: nil,
+                context: Array(context)
+            )
+            let elapsed = String(format: "%.1f", Date().timeIntervalSince(started))
+
+            if res.empty || (res.sourceText.isEmpty && res.primaryTranslation.isEmpty) {
+                removeItem(id: placeholderId, mode: mode)
+                return
+            }
+
+            let entry = TranslationItem(
+                id: placeholderId,
+                createdAt: Date(),
+                mode: mode,
+                pending: false,
+                elapsedSec: elapsed,
+                sourceLang: res.sourceLang,
+                sourceText: res.sourceText,
+                primaryTarget: res.primaryTarget,
+                primaryTranslation: res.primaryTranslation,
+                zh: res.zh,
+                ru: res.ru,
+                en: res.en,
+                ruStress: res.ruStress,
+                notes: res.notes,
+                examples: res.examples
+            )
+
+            replaceItem(entry, mode: mode)
+            store.addHistory(entry)
+
+            if mode == "converse" {
+                if entry.sourceLang == "RU" {
+                    converseForeignLang = .ru
+                    converseAutoFollowed = true
+                } else if entry.sourceLang == "EN" {
+                    converseForeignLang = .en
+                    converseAutoFollowed = true
+                }
+                if converseAutoSpeak && !entry.primaryTranslation.isEmpty {
+                    tts.enqueue(text: entry.primaryTranslation, lang: entry.primaryTarget, speed: store.settings.ttsSpeed)
+                }
+            } else if mode == "listen" {
+                if listenAutoSpeak && !entry.primaryTranslation.isEmpty {
+                    tts.enqueue(text: entry.primaryTranslation, lang: entry.primaryTarget, speed: store.settings.ttsSpeed)
+                }
+            }
+        } catch {
+            removeItem(id: placeholderId, mode: mode)
+            showToast(TranslationAPI.friendlyError(error), seconds: 3.6)
+        }
+    }
+
+    private func replaceItem(_ item: TranslationItem, mode: String) {
+        if mode == "listen" {
+            if let idx = listenItems.firstIndex(where: { $0.id == item.id }) {
+                listenItems[idx] = item
+            }
+        } else {
+            if let idx = converseItems.firstIndex(where: { $0.id == item.id }) {
+                converseItems[idx] = item
+            }
+        }
+    }
+
+    private func removeItem(id: String, mode: String) {
+        if mode == "listen" {
+            listenItems.removeAll { $0.id == id }
+        } else {
+            converseItems.removeAll { $0.id == id }
+        }
+    }
+
+    private func impactHaptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
+        let gen = UIImpactFeedbackGenerator(style: style)
+        gen.impactOccurred()
+    }
+}

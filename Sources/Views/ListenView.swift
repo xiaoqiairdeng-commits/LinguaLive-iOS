@@ -1,0 +1,145 @@
+import SwiftUI
+import UIKit
+
+struct ListenView: View {
+    @ObservedObject var store: AppStore
+    @ObservedObject var session: SessionController
+
+    var body: some View {
+        VStack(spacing: 0) {
+            modeBar
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+                .padding(.bottom, 10)
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    if session.listenItems.isEmpty {
+                        emptyPlaceholder
+                            .padding(.top, 70)
+                            .padding(.horizontal, 28)
+                    } else {
+                        LazyVStack(spacing: 12) {
+                            ForEach(session.listenItems) { item in
+                                SubtitleCardView(
+                                    item: item,
+                                    hasCustomBg: store.hasCustomBackground,
+                                    isFavorite: store.isFavorite(item),
+                                    onSpeak: {
+                                        session.speak(text: item.primaryTranslation, lang: item.primaryTarget)
+                                    },
+                                    onCopy: {
+                                        UIPasteboard.general.string = "\(item.sourceText)\n\(item.primaryTranslation)"
+                                        session.showToast("已复制")
+                                    },
+                                    onToggleFavorite: {
+                                        let added = store.toggleFavorite(item)
+                                        session.showToast(added ? "已收藏" : "已取消收藏")
+                                    }
+                                )
+                                .id(item.id)
+                            }
+                            Color.clear.frame(height: 12).id("listen_bottom")
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 16)
+                    }
+                }
+                .onChange(of: session.listenItems.count) { _ in
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        proxy.scrollTo("listen_bottom", anchor: .bottom)
+                    }
+                }
+            }
+
+            VStack(spacing: 10) {
+                if session.isRecordingListen {
+                    RecordingStatusPill(
+                        statusText: session.statusText,
+                        audioLevel: session.audioLevel,
+                        speechSeconds: session.speechSeconds,
+                        isSpeaking: session.isSpeakingDetected
+                    )
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                MicControlDock(
+                    isRecording: session.isRecordingListen,
+                    idleTitle: "开始同声听译",
+                    onToggle: { session.toggleRecording(for: "listen") },
+                    onFlush: { session.forceFlushCurrentSpeech() }
+                )
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
+        }
+    }
+
+    private var modeBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 4) {
+                ForEach(TargetMode.allCases) { mode in
+                    Button {
+                        session.listenTargetMode = mode
+                    } label: {
+                        Text(mode.shortTitle)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(session.listenTargetMode == mode ? .white : Theme.textSecondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(session.listenTargetMode == mode ? Theme.accent : Color.clear)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .glassCard(hasCustomBg: store.hasCustomBackground, cornerRadius: 13)
+
+            Spacer(minLength: 4)
+
+            Button {
+                session.listenAutoSpeak.toggle()
+                session.showToast(session.listenAutoSpeak ? "已开启自动播报" : "已关闭自动播报")
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: session.listenAutoSpeak ? "speaker.wave.2.fill" : "speaker.slash")
+                        .font(.caption)
+                    Text("播报")
+                        .font(.caption.weight(.medium))
+                }
+                .foregroundColor(session.listenAutoSpeak ? Theme.accentCyan : Theme.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .glassCard(hasCustomBg: store.hasCustomBackground, cornerRadius: 12)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var emptyPlaceholder: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(Theme.accent.opacity(0.14))
+                    .frame(width: 72, height: 72)
+                Image(systemName: "waveform.circle.fill")
+                    .font(.system(size: 34))
+                    .foregroundStyle(Theme.accentCyan, Theme.accent)
+            }
+
+            Text("全自动中 · 俄 · 英同声传译")
+                .font(.title3.weight(.bold))
+                .foregroundColor(Theme.textPrimary)
+
+            Text("点击下方按钮开始收音，自动识别说话语种并实时滚动双语字幕。智能模式下外语自动译中文，中文自动译预设外语。")
+                .font(.subheadline)
+                .foregroundColor(Theme.textSecondary)
+                .multilineTextAlignment(.center)
+                .lineSpacing(4)
+        }
+    }
+}
