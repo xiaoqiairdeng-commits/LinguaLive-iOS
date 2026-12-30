@@ -1,20 +1,35 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Theme Palette
+// MARK: - Theme Palette (Adaptive Light / Dark)
 
 enum Theme {
-    static let bg = Color(hex: 0x0B0D12)
-    static let surface = Color(hex: 0x141824)
-    static let surfaceElevated = Color(hex: 0x1B2133)
-    static let border = Color.white.opacity(0.09)
-    static let accent = Color(hex: 0x6E85F7)
-    static let accentCyan = Color(hex: 0x38D9F5)
-    static let danger = Color(hex: 0xF05265)
-    static let success = Color(hex: 0x35C98B)
-    static let textPrimary = Color(hex: 0xF3F5FA)
-    static let textSecondary = Color(hex: 0x99A3B8)
-    static let textMuted = Color(hex: 0x6C768C)
+    private static func adaptive(light: UInt, dark: UInt, lightAlpha: CGFloat = 1.0, darkAlpha: CGFloat = 1.0) -> Color {
+        Color(UIColor { trait in
+            let hex = trait.userInterfaceStyle == .light ? light : dark
+            let alpha = trait.userInterfaceStyle == .light ? lightAlpha : darkAlpha
+            return UIColor(
+                red: CGFloat((hex >> 16) & 0xFF) / 255.0,
+                green: CGFloat((hex >> 8) & 0xFF) / 255.0,
+                blue: CGFloat(hex & 0xFF) / 255.0,
+                alpha: alpha
+            )
+        })
+    }
+
+    static let bg = adaptive(light: 0xF5F7FB, dark: 0x0B0D12)
+    static let barBg = adaptive(light: 0xFFFFFF, dark: 0x0E111A)
+    static let surface = adaptive(light: 0xFFFFFF, dark: 0x141824)
+    static let surfaceElevated = adaptive(light: 0xEDF1F8, dark: 0x1B2133)
+    static let chipBg = adaptive(light: 0x0F172A, dark: 0xFFFFFF, lightAlpha: 0.06, darkAlpha: 0.08)
+    static let border = adaptive(light: 0x0F172A, dark: 0xFFFFFF, lightAlpha: 0.08, darkAlpha: 0.09)
+    static let accent = adaptive(light: 0x4F67E8, dark: 0x6E85F7)
+    static let accentCyan = adaptive(light: 0x0A99B8, dark: 0x38D9F5)
+    static let danger = Color(hex: 0xE5485B)
+    static let success = adaptive(light: 0x16A36E, dark: 0x35C98B)
+    static let textPrimary = adaptive(light: 0x111827, dark: 0xF3F5FA)
+    static let textSecondary = adaptive(light: 0x4B5563, dark: 0x99A3B8)
+    static let textMuted = adaptive(light: 0x8A94A6, dark: 0x6C768C)
 }
 
 extension Color {
@@ -41,6 +56,12 @@ struct ChatBackgroundView: View {
             switch store.settings.bgType {
             case .none:
                 EmptyView()
+            case .white:
+                LinearGradient(
+                    colors: [Color(hex: 0xFFFFFF), Color(hex: 0xF4F6FB)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             case .aurora:
                 LinearGradient(
                     colors: [Color(hex: 0x131A3A), Color(hex: 0x1F184A), Color(hex: 0x0B2B3C)],
@@ -97,6 +118,7 @@ struct GlassCardModifier: ViewModifier {
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(hasCustomBg ? Color(hex: 0x141824).opacity(0.68) : Theme.surface)
+                    .shadow(color: hasCustomBg ? .clear : Color.black.opacity(0.045), radius: 8, y: 2)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -161,14 +183,15 @@ struct RecordingStatusPill: View {
                 .foregroundColor(isSpeaking ? Theme.accentCyan : Theme.textSecondary)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
-                .background(Capsule().fill(Color.white.opacity(0.08)))
+                .background(Capsule().fill(Theme.chipBg))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
         .background(
             Capsule()
-                .fill(Color(hex: 0x161B2B).opacity(0.92))
+                .fill(Theme.surface.opacity(0.95))
                 .overlay(Capsule().stroke(Theme.accent.opacity(0.4), lineWidth: 1))
+                .shadow(color: Color.black.opacity(0.08), radius: 8, y: 2)
         )
     }
 }
@@ -351,7 +374,7 @@ struct SubtitleCardView: View {
                 .font(.caption2.weight(.bold))
                 .foregroundColor(Theme.textSecondary)
                 .frame(width: 20, height: 20)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.08)))
+                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.chipBg))
             Text(text)
                 .font(.subheadline)
                 .foregroundColor(Theme.textPrimary.opacity(0.92))
@@ -394,7 +417,7 @@ struct ModelSwitcherSheet: View {
                                             .foregroundColor(Theme.textSecondary)
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
-                                            .background(Capsule().fill(Color.white.opacity(0.08)))
+                                            .background(Capsule().fill(Theme.chipBg))
                                     }
                                 }
                                 Text("\(profile.provider.title) · \(profile.model)")
@@ -439,7 +462,6 @@ struct ModelSwitcherSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
     }
 }
 
@@ -611,7 +633,6 @@ struct ProfileEditorSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
     }
 
     private func runTest() {

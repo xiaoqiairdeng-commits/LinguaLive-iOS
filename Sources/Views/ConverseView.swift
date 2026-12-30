@@ -201,9 +201,10 @@ struct ConverseView: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(
                         isMine
-                            ? Theme.accent.opacity(store.hasCustomBackground ? 0.34 : 0.20)
+                            ? Theme.accent.opacity(store.hasCustomBackground ? 0.34 : (store.isLightTheme ? 0.12 : 0.20))
                             : (store.hasCustomBackground ? Color(hex: 0x141824).opacity(0.72) : Theme.surface)
                     )
+                    .shadow(color: store.isLightTheme ? Color.black.opacity(0.04) : .clear, radius: 6, y: 2)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)

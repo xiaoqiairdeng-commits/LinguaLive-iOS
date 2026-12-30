@@ -124,7 +124,7 @@ struct SettingsView: View {
                                     .foregroundColor(profile.supportsAudio ? Theme.accentCyan : Theme.textSecondary)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
-                                    .background(Capsule().fill(Color.white.opacity(0.08)))
+                                    .background(Capsule().fill(Theme.chipBg))
                             }
 
                             Text("\(profile.provider.title) · \(profile.model)")
@@ -171,7 +171,7 @@ struct SettingsView: View {
                         .foregroundColor(Theme.textPrimary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(Capsule().fill(Color.white.opacity(0.10)))
+                        .background(Capsule().fill(Theme.chipBg))
                 }
                 .buttonStyle(.plain)
             }
@@ -179,7 +179,7 @@ struct SettingsView: View {
         .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(isActive ? Theme.accent.opacity(0.13) : Color.white.opacity(0.03))
+                .fill(isActive ? Theme.accent.opacity(0.12) : Theme.chipBg)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -303,8 +303,8 @@ struct SettingsView: View {
                         )
                     if selected {
                         Image(systemName: "checkmark.circle.fill")
-                            .foregroundColor(Theme.accentCyan)
-                            .background(Circle().fill(Color.black.opacity(0.5)))
+                            .foregroundColor(bg == .white ? Theme.accent : Theme.accentCyan)
+                            .background(Circle().fill(bg == .white ? Color.white : Color.black.opacity(0.5)))
                     }
                 }
                 Text(bg.title)
@@ -320,6 +320,8 @@ struct SettingsView: View {
         switch bg {
         case .none:
             Color(hex: 0x0B0D12)
+        case .white:
+            LinearGradient(colors: [Color(hex: 0xFFFFFF), Color(hex: 0xEEF2F8)], startPoint: .topLeading, endPoint: .bottomTrailing)
         case .aurora:
             LinearGradient(colors: [Color(hex: 0x131A3A), Color(hex: 0x1F184A), Color(hex: 0x0B2B3C)], startPoint: .topLeading, endPoint: .bottomTrailing)
         case .sunset:
@@ -523,7 +525,7 @@ struct SettingsView: View {
                         .padding(11)
                         .background(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.white.opacity(0.04))
+                                .fill(Theme.chipBg)
                         )
                     }
                 }

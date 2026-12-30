@@ -102,7 +102,7 @@ struct TextTranslateView: View {
                         .foregroundColor(Theme.textSecondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
-                        .background(Capsule().fill(Color.white.opacity(0.07)))
+                        .background(Capsule().fill(Theme.chipBg))
                 }
                 .buttonStyle(.plain)
 
@@ -115,7 +115,7 @@ struct TextTranslateView: View {
                             .foregroundColor(Theme.textSecondary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
-                            .background(Capsule().fill(Color.white.opacity(0.07)))
+                            .background(Capsule().fill(Theme.chipBg))
                     }
                     .buttonStyle(.plain)
                 }
@@ -299,7 +299,7 @@ struct TextTranslateView: View {
                 .font(.caption2.weight(.bold))
                 .foregroundColor(Theme.textPrimary)
                 .frame(width: 22, height: 22)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.10)))
+                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.chipBg))
 
             Text(text)
                 .font(.subheadline)
