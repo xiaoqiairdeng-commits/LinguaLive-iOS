@@ -22,10 +22,35 @@ final class AppStore: ObservableObject {
 
         if let data = try? Data(contentsOf: stateURL),
            let decoded = try? JSONDecoder().decode(PersistedState.self, from: data) {
-            self.profiles = decoded.profiles.isEmpty ? ModelProfile.defaultProfiles : decoded.profiles
+            var loadedProfiles = decoded.profiles.isEmpty ? ModelProfile.defaultProfiles : decoded.profiles
+
+            // Auto-inject Gemini 2.5 Flash (high Russian accuracy + stable) for existing users
+            if !loadedProfiles.contains(where: { $0.model == "gemini-2.5-flash" }),
+               let flashDefault = ModelProfile.defaultProfiles.first(where: { $0.id == "gemini-25-flash" }) {
+                var inserted = flashDefault
+                if let existingGeminiKey = loadedProfiles.first(where: {
+                    $0.provider == .gemini && !$0.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                })?.apiKey {
+                    inserted.apiKey = existingGeminiKey
+                }
+                loadedProfiles.insert(inserted, at: 0)
+            }
+
+            // Share any existing Gemini API Key with other Gemini profiles that are blank
+            if let sharedKey = loadedProfiles.first(where: {
+                $0.provider == .gemini && !$0.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            })?.apiKey {
+                for i in loadedProfiles.indices where loadedProfiles[i].provider == .gemini {
+                    if loadedProfiles[i].apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        loadedProfiles[i].apiKey = sharedKey
+                    }
+                }
+            }
+
+            self.profiles = loadedProfiles
             self.activeProfileId = decoded.activeProfileId
+
             var loadedSettings = decoded.settings
-            // Auto-migrate v1.0 slow defaults to v1.1 low-latency defaults
             if loadedSettings.silenceMs == 750 && loadedSettings.maxChunkSec == 9.0 {
                 loadedSettings.silenceMs = 450
                 loadedSettings.maxChunkSec = 5.0
@@ -35,14 +60,14 @@ final class AppStore: ObservableObject {
             self.favorites = decoded.favorites
         } else {
             self.profiles = ModelProfile.defaultProfiles
-            self.activeProfileId = ModelProfile.defaultProfiles.first?.id ?? "gemini-35-lite"
+            self.activeProfileId = ModelProfile.defaultProfiles.first?.id ?? "gemini-25-flash"
             self.settings = AppSettings()
             self.history = []
             self.favorites = []
         }
 
         if !self.profiles.contains(where: { $0.id == self.activeProfileId }) {
-            self.activeProfileId = self.profiles.first?.id ?? "gemini-35-lite"
+            self.activeProfileId = self.profiles.first?.id ?? "gemini-25-flash"
         }
 
         if let bgData = try? Data(contentsOf: bgImageURL),
@@ -55,6 +80,19 @@ final class AppStore: ObservableObject {
         profiles.first(where: { $0.id == activeProfileId })
             ?? profiles.first
             ?? ModelProfile.defaultProfiles[0]
+    }
+
+    /// Resolves effective API key (automatically reuses any saved Gemini key across Gemini models)
+    func effectiveApiKey(for profile: ModelProfile) -> String {
+        let own = profile.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !own.isEmpty { return own }
+        if profile.provider == .gemini {
+            return profiles
+                .first(where: { $0.provider == .gemini && !$0.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?
+                .apiKey
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        return ""
     }
 
     var isLightTheme: Bool {
@@ -92,6 +130,17 @@ final class AppStore: ObservableObject {
         } else {
             profiles.append(profile)
         }
+
+        // Propagate Gemini API Key to other Gemini profiles that don't have one yet
+        let trimmedKey = profile.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if profile.provider == .gemini && !trimmedKey.isEmpty {
+            for i in profiles.indices where profiles[i].provider == .gemini {
+                if profiles[i].apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    profiles[i].apiKey = trimmedKey
+                }
+            }
+        }
+
         activeProfileId = profile.id
         save()
     }

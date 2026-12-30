@@ -6,8 +6,8 @@ import UIKit
 final class SessionController: ObservableObject {
     let store: AppStore
 
-    // Listen view state
-    @Published var listenTargetMode: TargetMode = .auto
+    // Listen view state — default `.ru` means: ZH -> RU, RU/EN -> ZH
+    @Published var listenTargetMode: TargetMode = .ru
     @Published var listenAutoSpeak: Bool = false
     @Published var listenItems: [TranslationItem] = []
 
@@ -18,12 +18,15 @@ final class SessionController: ObservableObject {
     @Published var converseAutoSpeak: Bool = true
     @Published var converseItems: [TranslationItem] = []
 
-    // Text view state
+    // Text view state — default `.ru` means: ZH -> RU, RU/EN -> ZH
     @Published var textInput: String = ""
-    @Published var textTargetMode: TargetMode = .auto
+    @Published var textTargetMode: TargetMode = .ru
     @Published var textDetailed: Bool = false
     @Published var textTranslating: Bool = false
     @Published var lastTextResult: TranslationItem?
+
+    // Per-card refinement tracking
+    @Published var refiningItemId: String? = nil
 
     // Recording & live feedback state
     @Published var activeMode: String? = nil // "listen" | "converse"
@@ -40,6 +43,8 @@ final class SessionController: ObservableObject {
     init(store: AppStore) {
         self.store = store
         self.converseForeignLang = store.settings.defaultForeign
+        self.listenTargetMode = store.settings.defaultForeign == .en ? .en : .ru
+        self.textTargetMode = self.listenTargetMode
 
         syncRecorderConfig()
 
@@ -64,7 +69,7 @@ final class SessionController: ObservableObject {
                 case "listening":
                     self.isSpeakingDetected = false
                     self.statusText = self.activeMode == "listen"
-                        ? "正在聆听中 / 俄 / 英..."
+                        ? "正在聆听 · 中 / 俄 / 英"
                         : "双向监听中，直接说话即可..."
                 case "speaking":
                     self.isSpeakingDetected = true
@@ -95,7 +100,7 @@ final class SessionController: ObservableObject {
                         self.statusText = "正在语音播报..."
                     } else {
                         self.statusText = self.activeMode == "listen"
-                            ? "正在聆听中 / 俄 / 英..."
+                            ? "正在聆听 · 中 / 俄 / 英"
                             : "双向监听中，直接说话即可..."
                     }
                 }
@@ -140,7 +145,8 @@ final class SessionController: ObservableObject {
 
     func startRecording(for mode: String) async {
         let profile = store.activeProfile
-        if profile.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let resolvedKey = store.effectiveApiKey(for: profile)
+        if resolvedKey.isEmpty {
             showToast("请先在「设置」页填入 API Key", seconds: 3.0)
             return
         }
@@ -154,6 +160,7 @@ final class SessionController: ObservableObject {
         }
 
         syncRecorderConfig()
+        TranslationAPI.prewarmConnection(profile: profile)
         activeMode = mode
         statusText = "正在开启麦克风..."
         impactHaptic(.medium)
@@ -215,6 +222,51 @@ final class SessionController: ObservableObject {
         }.joined(separator: "\n\n")
     }
 
+    func refineItem(_ item: TranslationItem, mode: String) async {
+        guard refiningItemId == nil else { return }
+        let profile = store.activeProfile
+        let resolvedKey = store.effectiveApiKey(for: profile)
+        guard !resolvedKey.isEmpty else {
+            showToast("请先配置 API Key")
+            return
+        }
+
+        refiningItemId = item.id
+        defer { refiningItemId = nil }
+
+        let list = mode == "converse" ? converseItems : listenItems
+        let idx = list.firstIndex(where: { $0.id == item.id }) ?? list.count
+        let priorContext = Array(list.prefix(idx).filter { !$0.pending }.suffix(3))
+
+        let started = Date()
+        do {
+            let res = try await TranslationAPI.refineSubtitle(
+                profile: profile,
+                resolvedApiKey: resolvedKey,
+                settings: store.settings,
+                item: item,
+                context: priorContext
+            )
+            let elapsed = String(format: "%.1f", Date().timeIntervalSince(started))
+            var updated = item
+            updated.elapsedSec = elapsed
+            if !res.primaryTranslation.isEmpty {
+                updated.primaryTranslation = res.primaryTranslation
+            }
+            if !res.primaryTarget.isEmpty {
+                updated.primaryTarget = res.primaryTarget
+            }
+            if let s = res.ruStress, !s.isEmpty { updated.ruStress = s }
+            if let n = res.notes, !n.isEmpty { updated.notes = n }
+            if let ex = res.examples, !ex.isEmpty { updated.examples = ex }
+            replaceItem(updated, mode: mode)
+            store.addHistory(updated)
+            showToast("精修完成 · \(elapsed)s")
+        } catch {
+            showToast(TranslationAPI.friendlyError(error), seconds: 3.4)
+        }
+    }
+
     func translateInputText() async {
         let trimmed = textInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -222,7 +274,8 @@ final class SessionController: ObservableObject {
             return
         }
         let profile = store.activeProfile
-        if profile.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let resolvedKey = store.effectiveApiKey(for: profile)
+        if resolvedKey.isEmpty {
             showToast("请先在「设置」页填入 API Key", seconds: 3.0)
             return
         }
@@ -234,6 +287,7 @@ final class SessionController: ObservableObject {
         do {
             let res = try await TranslationAPI.translate(
                 profile: profile,
+                resolvedApiKey: resolvedKey,
                 settings: store.settings,
                 mode: "text",
                 targetMode: textTargetMode,
@@ -285,12 +339,16 @@ final class SessionController: ObservableObject {
         }
 
         let currentList = mode == "listen" ? listenItems : converseItems
-        let context = currentList.filter { !$0.pending && !$0.sourceText.isEmpty }.suffix(2)
+        let context = currentList.filter { !$0.pending && !$0.sourceText.isEmpty }.suffix(3)
+
+        let profile = store.activeProfile
+        let resolvedKey = store.effectiveApiKey(for: profile)
 
         let started = Date()
         do {
             let res = try await TranslationAPI.translate(
-                profile: store.activeProfile,
+                profile: profile,
+                resolvedApiKey: resolvedKey,
                 settings: store.settings,
                 mode: mode,
                 targetMode: mode == "listen" ? listenTargetMode : .auto,

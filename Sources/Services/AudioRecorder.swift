@@ -31,8 +31,10 @@ final class SmartAudioRecorder {
     var onStateChange: ((String) -> Void)?
     var onError: ((String) -> Void)?
 
-    private let targetSampleRate: Double = 16000.0
-    private let maxPreRollSamples: Int = Int(16000.0 * 0.32)
+    // 24kHz preserves Russian high-frequency sibilants (ш/щ/ж/ц/ч/с/з) clearly
+    // while 48kbps AAC keeps 5 seconds of audio at only ~30KB!
+    private let targetSampleRate: Double = 24000.0
+    private let maxPreRollSamples: Int = Int(24000.0 * 0.35)
     private let processQueue = DispatchQueue(label: "com.personal.lingualive.audio.vad")
 
     private var engine: AVAudioEngine?
@@ -47,6 +49,7 @@ final class SmartAudioRecorder {
     private var speechChunks: [[Float]] = []
     private var speechSamples = 0
     private var speechPeakRms: Float = 0
+    private var voicedFrames = 0
     private var isSpeaking = false
     private var onsetFrames = 0
     private var silenceStartTs: TimeInterval = 0
@@ -244,18 +247,30 @@ final class SmartAudioRecorder {
     private func processAudioLocked(_ rawSamples: [Float], inputRate: Double) {
         guard running, !paused else { return }
 
-        let downsampled = resampleTo16k(rawSamples, inputRate: inputRate)
-        guard !downsampled.isEmpty else { return }
+        let resampled = resample(rawSamples, inputRate: inputRate, targetRate: targetSampleRate)
+        guard !resampled.isEmpty else { return }
 
         var sumSquares: Float = 0
-        for s in downsampled {
+        var zeroCrossings = 0
+        var prev = resampled[0]
+        for i in 0..<resampled.count {
+            let s = resampled[i]
             sumSquares += s * s
+            if (prev >= 0 && s < 0) || (prev < 0 && s >= 0) {
+                zeroCrossings += 1
+            }
+            prev = s
         }
-        let rms = sqrt(sumSquares / Float(downsampled.count))
+        let rms = sqrt(sumSquares / Float(resampled.count))
+        let zcr = Float(zeroCrossings) / Float(max(1, resampled.count - 1))
 
         let cfg = self.config
         let effectiveThreshold = max(cfg.vadThreshold, noiseFloor * 2.1)
         let now = ProcessInfo.processInfo.systemUptime
+
+        // Human speech (vowels + Russian/English sibilants) sits within zcr 0.008...0.48;
+        // pure low-frequency rumble or sharp metallic clicks fall outside or lack duration.
+        let looksLikeSpeech = rms >= effectiveThreshold && zcr >= 0.008 && zcr <= 0.48
 
         let speechSecNow = Double(speechSamples) / targetSampleRate
         let speakingFlag = isSpeaking
@@ -266,10 +281,10 @@ final class SmartAudioRecorder {
             }
         }
 
-        if rms >= effectiveThreshold {
+        if looksLikeSpeech {
             onsetFrames += 1
             if !isSpeaking {
-                pushPreRollLocked(downsampled)
+                pushPreRollLocked(resampled)
                 if onsetFrames >= 2 {
                     isSpeaking = true
                     silenceStartTs = 0
@@ -280,21 +295,23 @@ final class SmartAudioRecorder {
                     preRoll.removeAll()
                     preRollSamples = 0
                     speechPeakRms = rms
+                    voicedFrames = 2
                     DispatchQueue.main.async { [weak self] in
                         self?.onStateChange?("speaking")
                     }
                 }
             } else {
-                speechChunks.append(downsampled)
-                speechSamples += downsampled.count
+                speechChunks.append(resampled)
+                speechSamples += resampled.count
+                voicedFrames += 1
                 if rms > speechPeakRms { speechPeakRms = rms }
                 silenceStartTs = 0
             }
         } else {
             onsetFrames = 0
             if isSpeaking {
-                speechChunks.append(downsampled)
-                speechSamples += downsampled.count
+                speechChunks.append(resampled)
+                speechSamples += resampled.count
                 if silenceStartTs == 0 {
                     silenceStartTs = now
                 }
@@ -306,7 +323,7 @@ final class SmartAudioRecorder {
                 }
             } else {
                 noiseFloor = noiseFloor * 0.94 + rms * 0.06
-                pushPreRollLocked(downsampled)
+                pushPreRollLocked(resampled)
             }
         }
 
@@ -328,6 +345,7 @@ final class SmartAudioRecorder {
         speechChunks.removeAll()
         speechSamples = 0
         speechPeakRms = 0
+        voicedFrames = 0
         isSpeaking = false
         onsetFrames = 0
         silenceStartTs = 0
@@ -338,6 +356,7 @@ final class SmartAudioRecorder {
 
         let durationSec = Double(speechSamples) / targetSampleRate
         let peakRms = speechPeakRms
+        let voiced = voicedFrames
         let chunks = speechChunks
         let totalLen = speechSamples
 
@@ -347,7 +366,8 @@ final class SmartAudioRecorder {
             pushPreRollLocked(tc)
         }
 
-        if durationSec < 0.35 || peakRms < 0.008 {
+        // Ignore ultra-short clicks, keyboard taps, or quiet noise bursts
+        if durationSec < 0.38 || peakRms < 0.009 || voiced < 3 {
             if running {
                 DispatchQueue.main.async { [weak self] in
                     self?.onStateChange?("listening")
@@ -372,16 +392,15 @@ final class SmartAudioRecorder {
         }
     }
 
-    private func resampleTo16k(_ samples: [Float], inputRate: Double) -> [Float] {
-        if abs(inputRate - targetSampleRate) < 1.0 {
+    private func resample(_ samples: [Float], inputRate: Double, targetRate: Double) -> [Float] {
+        if abs(inputRate - targetRate) < 1.0 {
             return samples
         }
-        let ratio = inputRate / targetSampleRate
+        let ratio = inputRate / targetRate
         let outCount = max(1, Int((Double(samples.count) / ratio).rounded()))
         var out = [Float](repeating: 0, count: outCount)
 
-        if inputRate > targetSampleRate {
-            // Boxcar averaging downsample (reduces aliasing)
+        if inputRate > targetRate {
             var srcOffset = 0
             for i in 0..<outCount {
                 let nextOffset = min(samples.count, Int((Double(i + 1) * ratio).rounded()))
@@ -397,7 +416,6 @@ final class SmartAudioRecorder {
                 srcOffset = nextOffset
             }
         } else {
-            // Linear interpolation upsample (e.g. 8kHz Bluetooth HFP)
             for i in 0..<outCount {
                 let pos = Double(i) * ratio
                 let idx = Int(pos)
@@ -421,7 +439,7 @@ final class SmartAudioRecorder {
         if peak < 0.008 || peak >= 0.72 {
             return samples
         }
-        let gain = min(7.0, 0.75 / peak)
+        let gain = min(6.5, 0.76 / peak)
         return samples.map { max(-1.0, min(1.0, $0 * gain)) }
     }
 
@@ -454,11 +472,12 @@ final class SmartAudioRecorder {
             .appendingPathComponent("ll_\(UUID().uuidString).m4a")
         defer { try? FileManager.default.removeItem(at: tmpURL) }
 
+        // 48kbps @ 24kHz AAC-LC: crystal-clear Russian consonants & small (~30KB / 5s)
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVSampleRateKey: sampleRate,
             AVNumberOfChannelsKey: 1,
-            AVEncoderBitRateKey: 24000
+            AVEncoderBitRateKey: 48000
         ]
 
         do {
@@ -490,8 +509,8 @@ final class SmartAudioRecorder {
         data.append(contentsOf: "WAVE".utf8)
         data.append(contentsOf: "fmt ".utf8)
         appendLE(UInt32(16), to: &data)
-        appendLE(UInt16(1), to: &data) // PCM
-        appendLE(UInt16(1), to: &data) // Mono
+        appendLE(UInt16(1), to: &data)
+        appendLE(UInt16(1), to: &data)
         appendLE(UInt32(sampleRate), to: &data)
         appendLE(UInt32(sampleRate * 2), to: &data)
         appendLE(UInt16(2), to: &data)
