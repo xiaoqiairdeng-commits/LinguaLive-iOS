@@ -169,8 +169,8 @@ enum ChatBackgroundType: String, Codable, CaseIterable, Identifiable {
 
 struct AppSettings: Codable, Equatable {
     var defaultForeign: ForeignLang = .ru
-    var silenceMs: Double = 750
-    var maxChunkSec: Double = 9.0
+    var silenceMs: Double = 450
+    var maxChunkSec: Double = 5.0
     var vadThreshold: Double = 0.018
     var ttsSpeed: Double = 1.0
     var bgType: ChatBackgroundType = .none
