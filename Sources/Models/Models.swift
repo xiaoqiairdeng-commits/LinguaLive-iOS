@@ -27,6 +27,51 @@ enum AppTab: String, CaseIterable, Identifiable {
     }
 }
 
+enum EngineMode: String, Codable, CaseIterable, Identifiable {
+    case cloud
+    case local
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .cloud: return "云端 AI"
+        case .local: return "本地极速"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .cloud: return "云端"
+        case .local: return "本地"
+        }
+    }
+}
+
+enum LocalListenLang: String, Codable, CaseIterable, Identifiable {
+    case ru = "RU"
+    case en = "EN"
+    case zh = "ZH"
+
+    var id: String { rawValue }
+
+    var shortBadge: String {
+        switch self {
+        case .ru: return "听俄语"
+        case .en: return "听英语"
+        case .zh: return "听中文"
+        }
+    }
+
+    var localeIdentifier: String {
+        switch self {
+        case .ru: return "ru-RU"
+        case .en: return "en-US"
+        case .zh: return "zh-CN"
+        }
+    }
+}
+
 enum ModelProvider: String, Codable, CaseIterable, Identifiable {
     case gemini
     case openai
@@ -69,13 +114,13 @@ struct ModelProfile: Identifiable, Codable, Equatable {
 
     static let defaultProfiles: [ModelProfile] = [
         ModelProfile(
-            id: "gemini-25-flash",
-            name: "Gemini 2.5 Flash",
+            id: "gemini-38-flash",
+            name: "Gemini 3.8 Flash",
             provider: .gemini,
-            model: "gemini-2.5-flash",
+            model: "gemini-3.8-flash",
             baseUrl: "",
             apiKey: "",
-            thinkingLevel: .off,
+            thinkingLevel: .low,
             supportsAudio: true
         ),
         ModelProfile(
@@ -96,16 +141,6 @@ struct ModelProfile: Identifiable, Codable, Equatable {
             baseUrl: "",
             apiKey: "",
             thinkingLevel: .off,
-            supportsAudio: true
-        ),
-        ModelProfile(
-            id: "gemini-38-flash",
-            name: "Gemini 3.8 Flash",
-            provider: .gemini,
-            model: "gemini-3.8-flash",
-            baseUrl: "",
-            apiKey: "",
-            thinkingLevel: .low,
             supportsAudio: true
         ),
         ModelProfile(
@@ -216,6 +251,7 @@ enum ChatBackgroundType: String, Codable, CaseIterable, Identifiable {
 }
 
 struct AppSettings: Codable, Equatable {
+    var engineMode: EngineMode = .cloud
     var defaultForeign: ForeignLang = .ru
     var silenceMs: Double = 450
     var maxChunkSec: Double = 5.0
@@ -229,7 +265,7 @@ struct AppSettings: Codable, Equatable {
     var autoFallback: Bool = true
 
     enum CodingKeys: String, CodingKey {
-        case defaultForeign, silenceMs, maxChunkSec, vadThreshold, ttsSpeed
+        case engineMode, defaultForeign, silenceMs, maxChunkSec, vadThreshold, ttsSpeed
         case bgType, bgDim, bgBlur, scenario, glossary, autoFallback
     }
 
@@ -237,6 +273,7 @@ struct AppSettings: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        engineMode = try c.decodeIfPresent(EngineMode.self, forKey: .engineMode) ?? .cloud
         defaultForeign = try c.decodeIfPresent(ForeignLang.self, forKey: .defaultForeign) ?? .ru
         silenceMs = try c.decodeIfPresent(Double.self, forKey: .silenceMs) ?? 450
         maxChunkSec = try c.decodeIfPresent(Double.self, forKey: .maxChunkSec) ?? 5.0
