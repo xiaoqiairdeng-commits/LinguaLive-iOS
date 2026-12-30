@@ -265,9 +265,11 @@ struct SubtitleCardView: View {
     let item: TranslationItem
     let hasCustomBg: Bool
     let isFavorite: Bool
+    var isRefining: Bool = false
     let onSpeak: () -> Void
     let onCopy: () -> Void
     let onToggleFavorite: () -> Void
+    var onRefine: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -336,6 +338,27 @@ struct SubtitleCardView: View {
                 }
             }
 
+            if !item.pending && ((item.ruStress?.isEmpty == false) || (item.notes?.isEmpty == false)) {
+                VStack(alignment: .leading, spacing: 5) {
+                    if let stress = item.ruStress, !stress.isEmpty {
+                        Text(stress)
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(Theme.accentCyan)
+                            .textSelection(.enabled)
+                    }
+                    if let notes = item.notes, !notes.isEmpty {
+                        Text(notes)
+                            .font(.caption)
+                            .foregroundColor(Theme.textSecondary)
+                            .lineSpacing(2)
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.chipBg))
+            }
+
             if !item.pending {
                 HStack(spacing: 14) {
                     Button(action: onSpeak) {
@@ -347,6 +370,22 @@ struct SubtitleCardView: View {
                         Label("复制", systemImage: "doc.on.doc")
                             .font(.caption)
                             .foregroundColor(Theme.textSecondary)
+                    }
+                    if let onRefine = onRefine {
+                        Button(action: onRefine) {
+                            HStack(spacing: 4) {
+                                if isRefining {
+                                    ProgressView().scaleEffect(0.65).tint(Theme.accent)
+                                } else {
+                                    Image(systemName: "sparkles")
+                                        .font(.caption)
+                                }
+                                Text(isRefining ? "精修中" : "精修")
+                                    .font(.caption)
+                            }
+                            .foregroundColor(Theme.accent)
+                        }
+                        .disabled(isRefining)
                     }
                     Spacer()
                     Button(action: onToggleFavorite) {
@@ -423,7 +462,7 @@ struct ModelSwitcherSheet: View {
                                 Text("\(profile.provider.title) · \(profile.model)")
                                     .font(.caption)
                                     .foregroundColor(Theme.textSecondary)
-                                if profile.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                if store.effectiveApiKey(for: profile).isEmpty {
                                     Text("未填写 API Key")
                                         .font(.caption2)
                                         .foregroundColor(Theme.danger)
@@ -471,6 +510,7 @@ struct ProfileEditorSheet: View {
     @State var draft: ModelProfile
     let isNew: Bool
     let canDelete: Bool
+    var sharedGeminiKey: String = ""
     let onSave: (ModelProfile) -> Void
     let onDelete: (() -> Void)?
 
@@ -481,6 +521,7 @@ struct ProfileEditorSheet: View {
     @State private var testSuccess = false
 
     private let presets: [(label: String, name: String, provider: ModelProvider, model: String, baseUrl: String, thinking: ThinkingLevel, audio: Bool)] = [
+        ("2.5-flash", "Gemini 2.5 Flash", .gemini, "gemini-2.5-flash", "", .off, true),
         ("3.5-flash-lite", "Gemini 3.5 Lite", .gemini, "gemini-3.5-flash-lite", "", .off, true),
         ("2.5-flash-lite", "Gemini 2.5 Lite", .gemini, "gemini-2.5-flash-lite", "", .off, true),
         ("3.8-flash", "Gemini 3.8 Flash", .gemini, "gemini-3.8-flash", "", .low, true),
@@ -639,8 +680,10 @@ struct ProfileEditorSheet: View {
         testing = true
         testFeedback = nil
         let snapshot = draft
+        let ownKey = snapshot.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = !ownKey.isEmpty ? ownKey : (snapshot.provider == .gemini ? sharedGeminiKey : "")
         Task { @MainActor in
-            let res = await TranslationAPI.testConnection(profile: snapshot)
+            let res = await TranslationAPI.testConnection(profile: snapshot, resolvedApiKey: resolved)
             testing = false
             testSuccess = res.ok
             if res.ok {

@@ -165,6 +165,26 @@ struct ConverseView: View {
                         .textSelection(.enabled)
                 }
 
+                if !item.pending && ((item.ruStress?.isEmpty == false) || (item.notes?.isEmpty == false)) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let stress = item.ruStress, !stress.isEmpty {
+                            Text(stress)
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(Theme.accentCyan)
+                                .textSelection(.enabled)
+                        }
+                        if let notes = item.notes, !notes.isEmpty {
+                            Text(notes)
+                                .font(.caption)
+                                .foregroundColor(Theme.textSecondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.chipBg))
+                }
+
                 if !item.pending {
                     HStack(spacing: 14) {
                         Button {
@@ -182,6 +202,23 @@ struct ConverseView: View {
                                 .font(.caption)
                                 .foregroundColor(Theme.textSecondary)
                         }
+                        Button {
+                            Task { @MainActor in
+                                await session.refineItem(item, mode: "converse")
+                            }
+                        } label: {
+                            let busy = session.refiningItemId == item.id
+                            HStack(spacing: 3) {
+                                if busy {
+                                    ProgressView().scaleEffect(0.65).tint(Theme.accent)
+                                } else {
+                                    Image(systemName: "sparkles").font(.caption)
+                                }
+                                Text(busy ? "精修中" : "精修").font(.caption)
+                            }
+                            .foregroundColor(Theme.accent)
+                        }
+                        .disabled(session.refiningItemId == item.id)
                         Spacer()
                         Button {
                             let added = store.toggleFavorite(item)

@@ -27,7 +27,7 @@ struct TextTranslateView: View {
     private var topModeBar: some View {
         HStack(spacing: 8) {
             HStack(spacing: 4) {
-                ForEach(TargetMode.allCases) { mode in
+                ForEach(TargetMode.primaryCases) { mode in
                     Button {
                         session.textTargetMode = mode
                     } label: {

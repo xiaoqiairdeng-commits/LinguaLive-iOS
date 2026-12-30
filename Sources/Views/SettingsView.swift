@@ -21,6 +21,7 @@ struct SettingsView: View {
         ScrollView {
             VStack(spacing: 16) {
                 modelsSection
+                smartRecognitionSection
                 backgroundSection
                 audioAndSpeechSection
                 localRecordsSection
@@ -34,6 +35,7 @@ struct SettingsView: View {
                 draft: target.profile,
                 isNew: target.isNew,
                 canDelete: store.profiles.count > 1,
+                sharedGeminiKey: store.effectiveApiKey(for: target.profile),
                 onSave: { updated in
                     store.upsertProfile(updated)
                     session.showToast("已保存 \(updated.name)")
@@ -100,7 +102,8 @@ struct SettingsView: View {
 
     private func profileRow(_ profile: ModelProfile) -> some View {
         let isActive = profile.id == store.activeProfileId
-        let hasKey = !profile.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let ownHasKey = !profile.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let effectiveHasKey = !store.effectiveApiKey(for: profile).isEmpty
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -138,9 +141,9 @@ struct SettingsView: View {
             }
 
             HStack(spacing: 10) {
-                Text(hasKey ? "API Key 已配置" : "未填 API Key")
+                Text(ownHasKey ? "API Key 已配置" : (effectiveHasKey ? "已自动共享 Gemini Key" : "未填 API Key"))
                     .font(.caption2)
-                    .foregroundColor(hasKey ? Theme.success : Theme.danger)
+                    .foregroundColor(effectiveHasKey ? Theme.success : Theme.danger)
 
                 Spacer()
 
@@ -189,8 +192,9 @@ struct SettingsView: View {
 
     private func testProfile(_ profile: ModelProfile) {
         testingProfileId = profile.id
+        let key = store.effectiveApiKey(for: profile)
         Task { @MainActor in
-            let res = await TranslationAPI.testConnection(profile: profile)
+            let res = await TranslationAPI.testConnection(profile: profile, resolvedApiKey: key)
             testingProfileId = nil
             if res.ok {
                 session.showToast("\(profile.name) 连通 · \(res.latencyMs)ms", seconds: 3.0)
@@ -198,6 +202,63 @@ struct SettingsView: View {
                 session.showToast(res.error ?? "连接失败", seconds: 3.6)
             }
         }
+    }
+
+    // MARK: - Smart Recognition & Auto-Fallback Section
+
+    private var smartRecognitionSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("智能识别与稳定性")
+                .font(.headline)
+                .foregroundColor(Theme.textPrimary)
+
+            HStack {
+                Text("翻译场景")
+                    .font(.subheadline)
+                    .foregroundColor(Theme.textSecondary)
+                Spacer()
+                Picker("", selection: Binding(
+                    get: { store.settings.scenario },
+                    set: { store.settings.scenario = $0; store.save() }
+                )) {
+                    ForEach(TranslationScenario.allCases) { sc in
+                        Text(sc.title).tag(sc)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 190)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("专属术语词表")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(Theme.textSecondary)
+                TextField("填写常用专业词、人名或俄语专有名词，逗号分隔", text: Binding(
+                    get: { store.settings.glossary },
+                    set: { store.settings.glossary = $0; store.save() }
+                ))
+                .font(.subheadline)
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.chipBg))
+            }
+
+            Toggle(isOn: Binding(
+                get: { store.settings.autoFallback },
+                set: { store.settings.autoFallback = $0; store.save() }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("繁忙自动切换备用模型")
+                        .font(.subheadline)
+                        .foregroundColor(Theme.textPrimary)
+                    Text("遇 503 或限流时自动切至稳定模型无感重试")
+                        .font(.caption2)
+                        .foregroundColor(Theme.textMuted)
+                }
+            }
+            .tint(Theme.accent)
+        }
+        .padding(14)
+        .glassCard(hasCustomBg: store.hasCustomBackground, cornerRadius: 18)
     }
 
     // MARK: - Background Section

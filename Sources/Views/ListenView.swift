@@ -25,6 +25,7 @@ struct ListenView: View {
                                     item: item,
                                     hasCustomBg: store.hasCustomBackground,
                                     isFavorite: store.isFavorite(item),
+                                    isRefining: session.refiningItemId == item.id,
                                     onSpeak: {
                                         session.speak(text: item.primaryTranslation, lang: item.primaryTarget)
                                     },
@@ -35,6 +36,11 @@ struct ListenView: View {
                                     onToggleFavorite: {
                                         let added = store.toggleFavorite(item)
                                         session.showToast(added ? "已收藏" : "已取消收藏")
+                                    },
+                                    onRefine: {
+                                        Task { @MainActor in
+                                            await session.refineItem(item, mode: "listen")
+                                        }
                                     }
                                 )
                                 .id(item.id)
@@ -82,7 +88,7 @@ struct ListenView: View {
     private var modeBar: some View {
         HStack(spacing: 8) {
             HStack(spacing: 4) {
-                ForEach(TargetMode.allCases) { mode in
+                ForEach(TargetMode.primaryCases) { mode in
                     Button {
                         session.listenTargetMode = mode
                     } label: {
@@ -138,7 +144,7 @@ struct ListenView: View {
                 .font(.title3.weight(.bold))
                 .foregroundColor(Theme.textPrimary)
 
-            Text("点击下方按钮开始收音，自动识别说话语种并实时滚动双语字幕。智能模式下外语自动译中文，中文自动译预设外语。")
+            Text("中文自动译为所选目标语言；听到俄语或英语一律精准译为简体中文，支持中俄英混说与实时流式出字。")
                 .font(.subheadline)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
