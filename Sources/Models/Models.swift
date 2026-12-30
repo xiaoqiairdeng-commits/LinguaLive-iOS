@@ -69,6 +69,16 @@ struct ModelProfile: Identifiable, Codable, Equatable {
 
     static let defaultProfiles: [ModelProfile] = [
         ModelProfile(
+            id: "gemini-25-flash",
+            name: "Gemini 2.5 Flash",
+            provider: .gemini,
+            model: "gemini-2.5-flash",
+            baseUrl: "",
+            apiKey: "",
+            thinkingLevel: .off,
+            supportsAudio: true
+        ),
+        ModelProfile(
             id: "gemini-35-lite",
             name: "Gemini 3.5 Lite",
             provider: .gemini,
@@ -111,22 +121,31 @@ struct ModelProfile: Identifiable, Codable, Equatable {
     ]
 }
 
+/// Direction routing mode:
+/// - `.ru`: ZH -> RU; RU/EN/other -> ZH (bidirectional smart mode targeting Russian)
+/// - `.en`: ZH -> EN; RU/EN/other -> ZH (bidirectional smart mode targeting English)
+/// - `.zh`: All foreign speech/text -> ZH
+/// - `.trilingual`: ZH + RU + EN output together
+/// - `.auto`: Uses settings.defaultForeign for ZH -> foreign; RU/EN -> ZH
 enum TargetMode: String, Codable, CaseIterable, Identifiable {
-    case auto = "AUTO"
-    case zh = "ZH"
     case ru = "RU"
     case en = "EN"
+    case zh = "ZH"
     case trilingual = "TRILINGUAL"
+    case auto = "AUTO"
 
     var id: String { rawValue }
 
+    /// Primary UI buttons shown on Listen & Text views
+    static let primaryCases: [TargetMode] = [.ru, .en, .zh, .trilingual]
+
     var shortTitle: String {
         switch self {
-        case .auto: return "智能"
-        case .zh: return "中"
-        case .ru: return "俄"
-        case .en: return "英"
+        case .ru: return "中↔俄"
+        case .en: return "中↔英"
+        case .zh: return "译中"
         case .trilingual: return "三语"
+        case .auto: return "智能"
         }
     }
 }
@@ -141,6 +160,33 @@ enum ForeignLang: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .ru: return "俄语"
         case .en: return "英语"
+        }
+    }
+}
+
+enum TranslationScenario: String, Codable, CaseIterable, Identifiable {
+    case daily
+    case academic
+    case business
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .daily: return "日常"
+        case .academic: return "学术"
+        case .business: return "商务"
+        }
+    }
+
+    var promptHint: String {
+        switch self {
+        case .daily:
+            return "Daily conversation: natural colloquial phrasing."
+        case .academic:
+            return "Academic lecture & engineering/scientific context: accurate technical terminology."
+        case .business:
+            return "Business meeting & negotiation: clear, polite, formal tone."
         }
     }
 }
@@ -178,6 +224,31 @@ struct AppSettings: Codable, Equatable {
     var bgType: ChatBackgroundType = .none
     var bgDim: Double = 0.52
     var bgBlur: Double = 0.0
+    var scenario: TranslationScenario = .daily
+    var glossary: String = ""
+    var autoFallback: Bool = true
+
+    enum CodingKeys: String, CodingKey {
+        case defaultForeign, silenceMs, maxChunkSec, vadThreshold, ttsSpeed
+        case bgType, bgDim, bgBlur, scenario, glossary, autoFallback
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        defaultForeign = try c.decodeIfPresent(ForeignLang.self, forKey: .defaultForeign) ?? .ru
+        silenceMs = try c.decodeIfPresent(Double.self, forKey: .silenceMs) ?? 450
+        maxChunkSec = try c.decodeIfPresent(Double.self, forKey: .maxChunkSec) ?? 5.0
+        vadThreshold = try c.decodeIfPresent(Double.self, forKey: .vadThreshold) ?? 0.018
+        ttsSpeed = try c.decodeIfPresent(Double.self, forKey: .ttsSpeed) ?? 1.0
+        bgType = try c.decodeIfPresent(ChatBackgroundType.self, forKey: .bgType) ?? .none
+        bgDim = try c.decodeIfPresent(Double.self, forKey: .bgDim) ?? 0.52
+        bgBlur = try c.decodeIfPresent(Double.self, forKey: .bgBlur) ?? 0.0
+        scenario = try c.decodeIfPresent(TranslationScenario.self, forKey: .scenario) ?? .daily
+        glossary = try c.decodeIfPresent(String.self, forKey: .glossary) ?? ""
+        autoFallback = try c.decodeIfPresent(Bool.self, forKey: .autoFallback) ?? true
+    }
 }
 
 struct TranslationItem: Identifiable, Codable, Equatable {
