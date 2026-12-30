@@ -16,7 +16,7 @@ struct LinguaLiveApp: App {
     var body: some Scene {
         WindowGroup {
             RootContainerView(store: store, session: session)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(store.isLightTheme ? .light : .dark)
         }
     }
 }
@@ -100,7 +100,7 @@ struct RootContainerView: View {
                 .padding(.vertical, 7)
                 .background(
                     Capsule()
-                        .fill(Color(hex: 0x161B2A).opacity(0.86))
+                        .fill(Theme.surfaceElevated.opacity(store.hasCustomBackground ? 0.86 : 0.96))
                         .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
                 )
             }
@@ -117,7 +117,7 @@ struct RootContainerView: View {
                         .foregroundColor(Theme.textSecondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(Capsule().fill(Color.white.opacity(0.07)))
+                        .background(Capsule().fill(Theme.chipBg))
                 }
                 .buttonStyle(.plain)
 
@@ -135,7 +135,7 @@ struct RootContainerView: View {
                             .foregroundColor(Theme.textSecondary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(Capsule().fill(Color.white.opacity(0.07)))
+                            .background(Capsule().fill(Theme.chipBg))
                     }
                     .buttonStyle(.plain)
                 }
@@ -143,7 +143,7 @@ struct RootContainerView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(Color(hex: 0x0B0D12).opacity(store.hasCustomBackground ? 0.55 : 0.92))
+        .background(Theme.barBg.opacity(store.hasCustomBackground ? 0.55 : 0.94))
     }
 
     private var bottomTabBar: some View {
@@ -159,7 +159,7 @@ struct RootContainerView: View {
                         Text(tab.title)
                             .font(.caption2.weight(isSelected ? .semibold : .regular))
                     }
-                    .foregroundColor(isSelected ? Theme.accentCyan : Theme.textSecondary)
+                    .foregroundColor(isSelected ? Theme.accent : Theme.textSecondary)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 9)
                     .padding(.bottom, 6)
@@ -168,7 +168,7 @@ struct RootContainerView: View {
             }
         }
         .background(
-            Color(hex: 0x0E111A)
+            Theme.barBg
                 .opacity(store.hasCustomBackground ? 0.82 : 0.96)
                 .ignoresSafeArea(edges: .bottom)
         )
